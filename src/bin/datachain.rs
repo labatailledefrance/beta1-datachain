@@ -55,7 +55,8 @@ struct Cli {
     garder: usize,
     /// Écrire la clé de réutilisation (`CLE`) dans les départements terminés de
     /// la publication existante --publication, produits par une image antérieure
-    /// au même code de département, puis sortir : ils serviront de cache.
+    /// au même code de département (et à sa racine, pour le contrôle et le
+    /// graphe, si elle est complète), puis sortir : ils serviront de cache.
     #[arg(long)]
     adopter: bool,
 }
@@ -212,21 +213,34 @@ fn executer(cli: &Cli) -> Res<()> {
         Ok(())
     })?;
 
-    // 5. Contrôle croisé : décodage, doublons, raccords entre départements.
-    let mut a = vec!["controle".into()];
-    a.extend(plan.departements.keys().map(|d| arg(&travail.join("departements").join(d))));
-    executer_commande(&chaine, &a, &journaux.join("controle.log"), cli.threads)
-        .map_err(|e| Erreur(format!("contrôle non conforme ({e}) : voir journaux/controle.log")))?;
-    journal("contrôle : CONFORME");
-
-    // 6. Graphe routier national, ordre CCH compris : un seul processus, tous les threads.
+    // 5 et 6. Contrôle croisé et graphe : repris d'une publication complète
+    // de même clé d'ensemble (mêmes départements, même contenu), sinon calculés.
+    let empreintes: Vec<(String, String)> = plan
+        .departements
+        .keys()
+        .map(|d| Ok((d.clone(), empreinte(&travail.join("departements").join(d))?)))
+        .collect::<Res<_>>()?;
+    let cle_ensemble = reutilisation::cle_ensemble(&empreintes);
     let graphe = travail.join("graphe.bin");
-    if !graphe.exists() {
-        let mut a = vec!["graphe".into(), "--sortie".into(), arg(&graphe)];
+    if let Some(src) = reutilisation::trouver_ensemble(&cli.tiles, &cli.publication, &cle_ensemble) {
+        reutilisation::lier_ensemble(&src, &travail)?;
+        journal(&format!("contrôle et graphe : repris de {}", src.display()));
+    } else {
+        // 5. Contrôle croisé : décodage, doublons, raccords entre départements.
+        let mut a = vec!["controle".into()];
         a.extend(plan.departements.keys().map(|d| arg(&travail.join("departements").join(d))));
-        let t = Instant::now();
-        executer_commande(&chaine, &a, &journaux.join("graphe.log"), cli.processus * cli.threads)?;
-        journal(&format!("graphe : {:.0} s", t.elapsed().as_secs_f64()));
+        executer_commande(&chaine, &a, &journaux.join("controle.log"), cli.threads)
+            .map_err(|e| Erreur(format!("contrôle non conforme ({e}) : voir journaux/controle.log")))?;
+        journal("contrôle : CONFORME");
+
+        // 6. Graphe routier national, ordre CCH compris : un seul processus, tous les threads.
+        if !graphe.exists() {
+            let mut a = vec!["graphe".into(), "--sortie".into(), arg(&graphe)];
+            a.extend(plan.departements.keys().map(|d| arg(&travail.join("departements").join(d))));
+            let t = Instant::now();
+            executer_commande(&chaine, &a, &journaux.join("graphe.log"), cli.processus * cli.threads)?;
+            journal(&format!("graphe : {:.0} s", t.elapsed().as_secs_f64()));
+        }
     }
     let b = fs::read(&graphe).ctx(graphe.display())?;
     let empreinte_graphe = blake3::hash(&b).to_hex()[..16].to_string();
@@ -234,11 +248,12 @@ fn executer(cli: &Cli) -> Res<()> {
 
     // 7. Manifeste de la publication, marqueur, renommage.
     let mut m = format!("publication {}\nversion {}\n", cli.publication, env!("CARGO_PKG_VERSION"));
-    for d in plan.departements.keys() {
-        m.push_str(&format!("{d} {}\n", empreinte(&travail.join("departements").join(d))?));
+    for (d, e) in &empreintes {
+        m.push_str(&format!("{d} {e}\n"));
     }
     m.push_str(&format!("graphe {empreinte_graphe}\n"));
     fs::write(travail.join("MANIFESTE"), m).ctx("MANIFESTE")?;
+    fs::write(travail.join(reutilisation::FICHIER), format!("{cle_ensemble}\n")).ctx("CLE")?;
     fs::write(travail.join("COMPLET"), "").ctx("COMPLET")?;
     fs::rename(&travail, &fin).ctx(fin.display())?;
     nettoyer(cli);
@@ -275,6 +290,17 @@ fn adopter(cli: &Cli) -> Res<()> {
         "{} : {adoptes} départements adoptés, {deja} avaient déjà leur clé, {absents} non terminés",
         racine.display()
     ));
+    // Clé d'ensemble : publication complète seulement (contrôle passé, graphe écrit).
+    let f = racine.join(reutilisation::FICHIER);
+    if absents == 0 && racine.join("COMPLET").is_file() && racine.join("graphe.bin").is_file() && !f.exists() {
+        let empreintes: Vec<(String, String)> = plan
+            .departements
+            .keys()
+            .map(|d| Ok((d.clone(), empreinte(&racine.join("departements").join(d))?)))
+            .collect::<Res<_>>()?;
+        fs::write(&f, format!("{}\n", reutilisation::cle_ensemble(&empreintes))).ctx(f.display())?;
+        journal(&format!("{} : contrôle et graphe adoptés", racine.display()));
+    }
     Ok(())
 }
 

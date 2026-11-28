@@ -20,6 +20,14 @@
 //! - le contenu de la référence nationale de la zone (communes et côtes de tous
 //!   les départements de la zone) : ajouter un département voisin la change, et
 //!   tout est refait, ce qui est voulu.
+//!
+//! Le **contrôle croisé** et le **graphe** ne lisent que les tiles des
+//! départements : ils sont repris de même, d'une publication **complète**, si
+//! la clé d'ensemble ([`cle_ensemble`], fichier `CLE` à la racine de la
+//! publication) est la même. Elle couvre les empreintes des départements (leur
+//! contenu produit, pas leurs entrées : un département refait à l'identique ne
+//! défait pas la reprise), la version du contrôle et du graphe
+//! ([`VERSION_ENSEMBLE`]) et l'empreinte du graphe de Brest.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -34,7 +42,14 @@ pub const VERSION: u32 = 1;
 /// Nom du fichier de clé, dans le dossier du département.
 pub const FICHIER: &str = "CLE";
 
+/// Version du contrôle croisé et du graphe : à monter quand leur résultat
+/// change sans que le graphe de Brest le voie (règle du contrôle, ponts…).
+pub const VERSION_ENSEMBLE: u32 = 1;
+/// Fichiers repris avec le contrôle et le graphe, relatifs à la publication.
+pub const ENSEMBLE: [&str; 3] = ["graphe.bin", "journaux/controle.log", "journaux/graphe.log"];
+
 const BREST: &str = include_str!("../essais/brest.empreinte");
+const BREST_GRAPHE: &str = include_str!("../essais/brest-graphe.empreinte");
 
 fn identite(s: &Source) -> String {
     format!("{} {} {} {} {}\n", s.ressource, s.edition, s.url, s.octets, s.md5)
@@ -111,6 +126,50 @@ pub fn lier(src: &Path, dst: &Path) -> Res<()> {
         } else {
             return Err(format!("{} : ni fichier ni dossier", e.path().display()).into());
         }
+    }
+    Ok(())
+}
+
+/// Clé du contrôle croisé et du graphe : `(département, empreinte)` de tous
+/// les départements de la publication.
+pub fn cle_ensemble(empreintes: &[(String, String)]) -> String {
+    let mut v: Vec<&(String, String)> = empreintes.iter().collect();
+    v.sort();
+    let mut h = blake3::Hasher::new();
+    h.update(
+        format!(
+            "beta1-datachain ensemble {VERSION_ENSEMBLE}\nbrest-graphe {}\ntile {}\n",
+            BREST_GRAPHE.trim(),
+            beta1_common::tile::VERSION
+        )
+        .as_bytes(),
+    );
+    for (d, e) in v {
+        h.update(format!("{d} {e}\n").as_bytes());
+    }
+    h.finalize().to_hex().to_string()
+}
+
+/// Publication complète (`COMPLET`), autre que `courante`, de clé d'ensemble
+/// `cle`, dont les fichiers [`ENSEMBLE`] sont là.
+pub fn trouver_ensemble(tiles: &Path, courante: &str, cle: &str) -> Option<PathBuf> {
+    let mut noms: Vec<String> =
+        fs::read_dir(tiles).ok()?.filter_map(|e| e.ok()?.file_name().into_string().ok()).collect();
+    noms.sort();
+    noms.into_iter().filter(|n| publication_valide(n) && n != courante).map(|n| tiles.join(n)).find(|p| {
+        p.join("COMPLET").is_file()
+            && fs::read_to_string(p.join(FICHIER)).is_ok_and(|c| c.trim() == cle)
+            && ENSEMBLE.iter().all(|f| fs::symlink_metadata(p.join(f)).is_ok_and(|m| m.is_file()))
+    })
+}
+
+/// Reprend les fichiers [`ENSEMBLE`] de `src` dans `dst` par liens physiques
+/// (un fichier déjà là est remplacé).
+pub fn lier_ensemble(src: &Path, dst: &Path) -> Res<()> {
+    for f in ENSEMBLE {
+        let cible = dst.join(f);
+        let _ = fs::remove_file(&cible);
+        fs::hard_link(src.join(f), &cible).ctx(cible.display())?;
     }
     Ok(())
 }
@@ -199,6 +258,39 @@ mod tests {
         assert!(lier(&d, &dst).is_err(), "destination existante");
         std::os::unix::fs::symlink(&a, d.join("lien")).unwrap();
         assert!(lier(&d, &r.join("x")).is_err(), "lien symbolique refusé");
+        fs::remove_dir_all(&r).unwrap();
+    }
+
+    #[test]
+    fn ensemble() {
+        let e = |v: &[(&str, &str)]| v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>();
+        let c = cle_ensemble(&e(&[("D029", "a"), ("D022", "b")]));
+        assert_eq!(c, cle_ensemble(&e(&[("D022", "b"), ("D029", "a")])), "ordre indifférent");
+        assert_ne!(c, cle_ensemble(&e(&[("D029", "a"), ("D022", "c")])), "empreinte");
+        assert_ne!(c, cle_ensemble(&e(&[("D029", "a")])), "département retiré");
+
+        let r = racine("ensemble");
+        let p = r.join("ancienne");
+        fs::create_dir_all(p.join("journaux")).unwrap();
+        for f in ENSEMBLE {
+            fs::write(p.join(f), f).unwrap();
+        }
+        fs::write(p.join(FICHIER), format!("{c}\n")).unwrap();
+        // Pas encore complète : pas reprise.
+        assert_eq!(trouver_ensemble(&r, "nouvelle", &c), None);
+        fs::write(p.join("COMPLET"), "").unwrap();
+        assert_eq!(trouver_ensemble(&r, "nouvelle", &c), Some(p.clone()));
+        assert_eq!(trouver_ensemble(&r, "ancienne", &c), None, "jamais la publication courante");
+        assert_eq!(trouver_ensemble(&r, "nouvelle", "autre"), None);
+        let dst = r.join("nouvelle.partiel");
+        fs::create_dir_all(dst.join("journaux")).unwrap();
+        fs::write(dst.join("journaux/controle.log"), "ancien essai").unwrap();
+        lier_ensemble(&p, &dst).unwrap();
+        for f in ENSEMBLE {
+            assert_eq!(fs::read_to_string(dst.join(f)).unwrap(), f);
+        }
+        fs::remove_file(p.join("graphe.bin")).unwrap();
+        assert_eq!(trouver_ensemble(&r, "nouvelle", &c), None, "graphe absent");
         fs::remove_dir_all(&r).unwrap();
     }
 }
