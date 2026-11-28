@@ -24,6 +24,7 @@ pub mod emprise;
 pub mod geo;
 pub mod gpkg;
 pub mod graphe;
+pub mod index;
 pub mod mesure;
 pub mod national;
 pub mod nettoyage;
