@@ -17,6 +17,7 @@ pub mod inventaire;
 pub mod manifeste;
 pub mod telechargement;
 
+pub mod carte;
 pub mod chaine;
 pub mod controle;
 pub mod depot;

@@ -3,7 +3,8 @@
 # depuis les vraies sources du Finistère, et leur empreinte comparée à
 # essais/brest.empreinte ; puis leur graphe routier (ordre CCH compris),
 # comparé à essais/brest-graphe.empreinte, et leur index national, comparé à
-# essais/brest-index.empreinte. La CI le lance à chaque PR.
+# essais/brest-index.empreinte, et leur carte de fond, comparée à
+# essais/brest-carte.empreinte. La CI le lance à chaque PR.
 #
 #   essais/brest.sh preparer DOSSIER   sources → entrées (GeoPackage, relief réduit, national) ; ~5 Go téléchargés
 #   essais/brest.sh verifier DOSSIER   entrées → tiles, comparées à l'empreinte attendue
@@ -58,6 +59,10 @@ case $ETAPE in
     attendue=$(tr -d '[:space:]' < "$ICI/brest-index.empreinte")
     echo "index : $index (attendu : $attendue)"
     test "$index" = "$attendue"
+    carte=$("$BIN/chaine" carte --sortie "$D/carte" "$D/sortie" | awk '$1 == "empreinte" { print $2 }')
+    attendue=$(tr -d '[:space:]' < "$ICI/brest-carte.empreinte")
+    echo "carte : $carte (attendu : $attendue)"
+    test "$carte" = "$attendue"
     ;;
   *)
     echo "étape inconnue : $ETAPE (preparer ou verifier)" >&2

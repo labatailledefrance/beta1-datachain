@@ -11,7 +11,7 @@
 //!   derives/insee/carreaux_1km_<mart|reun>.csv
 //! tiles/                         PVC « tiles »
 //!   <publication>.partiel/       en cours : national/, departements/, journaux/
-//!   <publication>/               terminée : departements/D029/…, graphe.bin, index.bin, MANIFESTE, COMPLET
+//!   <publication>/               terminée : departements/D029/…, graphe.bin, index.bin, carte/, MANIFESTE, COMPLET
 //! ```
 //!
 //! Chaque résultat est écrit à part puis renommé : un résultat présent est
