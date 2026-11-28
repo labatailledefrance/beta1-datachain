@@ -267,13 +267,34 @@ fn executer(cli: &Cli) -> Res<()> {
     let empreinte_index = blake3::hash(&b).to_hex()[..16].to_string();
     drop(b);
 
-    // 8. Manifeste de la publication, marqueur, renommage.
+    // 8. Carte de fond (pyramide) : reprise d'une publication de même clé
+    // d'ensemble et de même version de la carte, sinon calculée.
+    let carte = travail.join("carte");
+    if !carte.join("EMPREINTE").is_file() {
+        let version = beta1_datachain::carte::version();
+        if let Some(src) = reutilisation::trouver_carte(&cli.tiles, &cli.publication, &cle_ensemble, &version) {
+            let _ = fs::remove_dir_all(&carte);
+            reutilisation::lier(&src, &carte)?;
+            journal(&format!("carte : reprise de {}", src.display()));
+        } else {
+            let mut a = vec!["carte".into(), "--sortie".into(), arg(&carte)];
+            a.extend(plan.departements.keys().map(|d| arg(&travail.join("departements").join(d))));
+            let t = Instant::now();
+            executer_commande(&chaine, &a, &journaux.join("carte.log"), cli.processus * cli.threads)?;
+            journal(&format!("carte : {:.0} s", t.elapsed().as_secs_f64()));
+        }
+    }
+    let f = carte.join("EMPREINTE");
+    let empreinte_carte = fs::read_to_string(&f).ctx(f.display())?.trim().to_owned();
+
+    // 9. Manifeste de la publication, marqueur, renommage.
     let mut m = format!("publication {}\nversion {}\n", cli.publication, env!("CARGO_PKG_VERSION"));
     for (d, e) in &empreintes {
         m.push_str(&format!("{d} {e}\n"));
     }
     m.push_str(&format!("graphe {empreinte_graphe}\n"));
     m.push_str(&format!("index {empreinte_index}\n"));
+    m.push_str(&format!("carte {empreinte_carte}\n"));
     fs::write(travail.join("MANIFESTE"), m).ctx("MANIFESTE")?;
     fs::write(travail.join(reutilisation::FICHIER), format!("{cle_ensemble}\n")).ctx("CLE")?;
     fs::write(travail.join("COMPLET"), "").ctx("COMPLET")?;

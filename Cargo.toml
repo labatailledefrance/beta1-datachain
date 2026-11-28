@@ -11,7 +11,7 @@ publish = false
 # Versions exactes, publiées depuis au moins deux semaines.
 [dependencies]
 # Format des tiles, partagé avec le serveur et le client (même tag partout).
-beta1-common = { version = "=0.9.0", git = "https://github.com/labatailledefrance/beta1-common", tag = "v0.9.0" }
+beta1-common = { version = "=0.11.0", git = "https://github.com/labatailledefrance/beta1-common", tag = "v0.11.0" }
 # HTTP bloquant, TLS en Rust (rustls), sans décompression transparente : les
 # octets reçus sont ceux qu'on vérifie.
 ureq = { version = "=3.5.1", default-features = false, features = ["rustls"] }

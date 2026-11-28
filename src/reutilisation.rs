@@ -184,6 +184,25 @@ pub fn trouver_index(tiles: &Path, courante: &str, cle: &str) -> Option<PathBuf>
         .map(|p| p.join("index.bin"))
 }
 
+/// Carte de fond d'une publication complète, autre que `courante`, de clé
+/// d'ensemble `cle` : comme l'index, elle ne dépend que des tiles. Reprise si
+/// elle est finie (`EMPREINTE`) et de la version courante (`version`).
+pub fn trouver_carte(tiles: &Path, courante: &str, cle: &str, version: &str) -> Option<PathBuf> {
+    let mut noms: Vec<String> =
+        fs::read_dir(tiles).ok()?.filter_map(|e| e.ok()?.file_name().into_string().ok()).collect();
+    noms.sort();
+    noms.into_iter()
+        .filter(|n| publication_valide(n) && n != courante)
+        .map(|n| tiles.join(n))
+        .find(|p| {
+            p.join("COMPLET").is_file()
+                && fs::read_to_string(p.join(FICHIER)).is_ok_and(|c| c.trim() == cle)
+                && fs::read_to_string(p.join("carte/VERSION")).is_ok_and(|v| v == version)
+                && p.join("carte/EMPREINTE").is_file()
+        })
+        .map(|p| p.join("carte"))
+}
+
 /// Reprend les fichiers [`ENSEMBLE`] de `src` dans `dst` par liens physiques
 /// (un fichier déjà là est remplacé).
 pub fn lier_ensemble(src: &Path, dst: &Path) -> Res<()> {
@@ -309,6 +328,14 @@ mod tests {
         fs::write(p.join("index.bin"), x.encode(|b| zstd::bulk::compress(b, 3).unwrap())).unwrap();
         assert_eq!(trouver_index(&r, "nouvelle", &c), Some(p.join("index.bin")));
         assert_eq!(trouver_index(&r, "nouvelle", "autre"), None);
+        // Carte : finie et de la même version seulement.
+        fs::create_dir_all(p.join("carte/n0")).unwrap();
+        assert_eq!(trouver_carte(&r, "nouvelle", &c, "carte 1\n"), None, "pas de version");
+        fs::write(p.join("carte/VERSION"), "carte 1\n").unwrap();
+        assert_eq!(trouver_carte(&r, "nouvelle", &c, "carte 1\n"), None, "pas finie");
+        fs::write(p.join("carte/EMPREINTE"), "ab\n").unwrap();
+        assert_eq!(trouver_carte(&r, "nouvelle", &c, "carte 1\n"), Some(p.join("carte")));
+        assert_eq!(trouver_carte(&r, "nouvelle", &c, "carte 2\n"), None, "autre version");
         assert_eq!(trouver_ensemble(&r, "ancienne", &c), None, "jamais la publication courante");
         assert_eq!(trouver_ensemble(&r, "nouvelle", "autre"), None);
         let dst = r.join("nouvelle.partiel");

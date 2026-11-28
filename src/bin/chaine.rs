@@ -8,6 +8,7 @@
 //! chaine controle DOSSIER…
 //! chaine graphe --sortie graphe.bin DOSSIER…
 //! chaine index --sortie index.bin DOSSIER…
+//! chaine carte --sortie carte DOSSIER…
 //! chaine verifier-relief PAQUET…
 //! ```
 
@@ -16,7 +17,7 @@ use std::process::ExitCode;
 
 use beta1_datachain::erreur::{Contexte, Res};
 use beta1_datachain::geo::TileId;
-use beta1_datachain::{chaine, controle, depot, graphe, index, national, relief};
+use beta1_datachain::{carte, chaine, controle, depot, graphe, index, national, relief};
 use clap::{Args, Parser, Subcommand};
 
 #[derive(Parser)]
@@ -67,6 +68,12 @@ enum Commande {
     },
     /// Départements produits → index national des tiles (en-têtes : drapeaux, bâti, habitants).
     Index {
+        #[arg(long)]
+        sortie: PathBuf,
+        dossiers: Vec<PathBuf>,
+    },
+    /// Départements produits → pyramide de la carte de fond (dossier `carte`).
+    Carte {
         #[arg(long)]
         sortie: PathBuf,
         dossiers: Vec<PathBuf>,
@@ -187,6 +194,9 @@ fn executer(cli: Cli) -> Res<ExitCode> {
         }
         Commande::Index { sortie, dossiers } => {
             println!("empreinte {}", index::executer(&dossiers, &sortie)?);
+        }
+        Commande::Carte { sortie, dossiers } => {
+            println!("empreinte {}", carte::executer(&dossiers, &sortie)?);
         }
         Commande::VerifierRelief { paquets } => {
             let mut mal = 0;
