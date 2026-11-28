@@ -246,12 +246,34 @@ fn executer(cli: &Cli) -> Res<()> {
     let empreinte_graphe = blake3::hash(&b).to_hex()[..16].to_string();
     drop(b);
 
-    // 7. Manifeste de la publication, marqueur, renommage.
+    // 7. Index national des tiles (en-têtes) : repris d'une publication de même
+    // clé d'ensemble qui l'a, sinon lu (une lecture de 26 octets par tile).
+    let index = travail.join("index.bin");
+    if !index.exists() {
+        if let Some(src) = reutilisation::trouver_index(&cli.tiles, &cli.publication, &cle_ensemble) {
+            fs::hard_link(&src, &index).ctx(index.display())?;
+            journal(&format!("index : repris de {}", src.display()));
+        } else {
+            let mut a = vec!["index".into(), "--sortie".into(), arg(&index)];
+            a.extend(plan.departements.keys().map(|d| arg(&travail.join("departements").join(d))));
+            let t = Instant::now();
+            // Un seul thread : sur les disques de srv, la tête de lecture suit l'ordre des
+            // décalages (France à froid : 414 s ; à 2 threads, plus de deux fois plus lent).
+            executer_commande(&chaine, &a, &journaux.join("index.log"), 1)?;
+            journal(&format!("index : {:.0} s", t.elapsed().as_secs_f64()));
+        }
+    }
+    let b = fs::read(&index).ctx(index.display())?;
+    let empreinte_index = blake3::hash(&b).to_hex()[..16].to_string();
+    drop(b);
+
+    // 8. Manifeste de la publication, marqueur, renommage.
     let mut m = format!("publication {}\nversion {}\n", cli.publication, env!("CARGO_PKG_VERSION"));
     for (d, e) in &empreintes {
         m.push_str(&format!("{d} {e}\n"));
     }
     m.push_str(&format!("graphe {empreinte_graphe}\n"));
+    m.push_str(&format!("index {empreinte_index}\n"));
     fs::write(travail.join("MANIFESTE"), m).ctx("MANIFESTE")?;
     fs::write(travail.join(reutilisation::FICHIER), format!("{cle_ensemble}\n")).ctx("CLE")?;
     fs::write(travail.join("COMPLET"), "").ctx("COMPLET")?;

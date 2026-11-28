@@ -163,6 +163,27 @@ pub fn trouver_ensemble(tiles: &Path, courante: &str, cle: &str) -> Option<PathB
     })
 }
 
+/// Index national d'une publication complète, autre que `courante`, de clé
+/// d'ensemble `cle` : il ne dépend que des en-têtes des tiles, donc des
+/// empreintes des départements. Cherché à part des fichiers [`ENSEMBLE`] : les
+/// publications d'avant l'index n'en ont pas, et leur contrôle et leur graphe
+/// restent repris. Un index d'une autre version du format est ignoré (relu).
+pub fn trouver_index(tiles: &Path, courante: &str, cle: &str) -> Option<PathBuf> {
+    let mut noms: Vec<String> =
+        fs::read_dir(tiles).ok()?.filter_map(|e| e.ok()?.file_name().into_string().ok()).collect();
+    noms.sort();
+    noms.into_iter()
+        .filter(|n| publication_valide(n) && n != courante)
+        .map(|n| tiles.join(n))
+        .find(|p| {
+            p.join("COMPLET").is_file()
+                && fs::read_to_string(p.join(FICHIER)).is_ok_and(|c| c.trim() == cle)
+                && fs::symlink_metadata(p.join("index.bin")).is_ok_and(|m| m.is_file())
+                && fs::read(p.join("index.bin")).is_ok_and(|b| beta1_common::index::NationalIndex::decode(&b).is_ok())
+        })
+        .map(|p| p.join("index.bin"))
+}
+
 /// Reprend les fichiers [`ENSEMBLE`] de `src` dans `dst` par liens physiques
 /// (un fichier déjà là est remplacé).
 pub fn lier_ensemble(src: &Path, dst: &Path) -> Res<()> {
@@ -280,6 +301,14 @@ mod tests {
         assert_eq!(trouver_ensemble(&r, "nouvelle", &c), None);
         fs::write(p.join("COMPLET"), "").unwrap();
         assert_eq!(trouver_ensemble(&r, "nouvelle", &c), Some(p.clone()));
+        // Index : à part, et seulement s'il se relit.
+        assert_eq!(trouver_index(&r, "nouvelle", &c), None, "publication d'avant l'index");
+        fs::write(p.join("index.bin"), "faux").unwrap();
+        assert_eq!(trouver_index(&r, "nouvelle", &c), None, "index illisible");
+        let x = beta1_common::index::NationalIndex::new(Vec::new()).unwrap();
+        fs::write(p.join("index.bin"), x.encode(|b| zstd::bulk::compress(b, 3).unwrap())).unwrap();
+        assert_eq!(trouver_index(&r, "nouvelle", &c), Some(p.join("index.bin")));
+        assert_eq!(trouver_index(&r, "nouvelle", "autre"), None);
         assert_eq!(trouver_ensemble(&r, "ancienne", &c), None, "jamais la publication courante");
         assert_eq!(trouver_ensemble(&r, "nouvelle", "autre"), None);
         let dst = r.join("nouvelle.partiel");

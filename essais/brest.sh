@@ -2,7 +2,8 @@
 # Jeu d'essai de Brest : 25 tiles (5 × 5 km) autour du centre-ville, produites
 # depuis les vraies sources du Finistère, et leur empreinte comparée à
 # essais/brest.empreinte ; puis leur graphe routier (ordre CCH compris),
-# comparé à essais/brest-graphe.empreinte. La CI le lance à chaque PR.
+# comparé à essais/brest-graphe.empreinte, et leur index national, comparé à
+# essais/brest-index.empreinte. La CI le lance à chaque PR.
 #
 #   essais/brest.sh preparer DOSSIER   sources → entrées (GeoPackage, relief réduit, national) ; ~5 Go téléchargés
 #   essais/brest.sh verifier DOSSIER   entrées → tiles, comparées à l'empreinte attendue
@@ -53,6 +54,10 @@ case $ETAPE in
     attendue=$(tr -d '[:space:]' < "$ICI/brest-graphe.empreinte")
     echo "graphe : $graphe (attendu : $attendue)"
     test "$graphe" = "$attendue"
+    index=$("$BIN/chaine" index --sortie "$D/index.bin" "$D/sortie" | awk '$1 == "empreinte" { print $2 }')
+    attendue=$(tr -d '[:space:]' < "$ICI/brest-index.empreinte")
+    echo "index : $index (attendu : $attendue)"
+    test "$index" = "$attendue"
     ;;
   *)
     echo "étape inconnue : $ETAPE (preparer ou verifier)" >&2

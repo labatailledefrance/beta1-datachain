@@ -7,6 +7,7 @@
 //! chaine departement --gpkg D029.gpkg --dept 29 --zone 0 --national … --relief … --sortie …
 //! chaine controle DOSSIER…
 //! chaine graphe --sortie graphe.bin DOSSIER…
+//! chaine index --sortie index.bin DOSSIER…
 //! chaine verifier-relief PAQUET…
 //! ```
 
@@ -15,7 +16,7 @@ use std::process::ExitCode;
 
 use beta1_datachain::erreur::{Contexte, Res};
 use beta1_datachain::geo::TileId;
-use beta1_datachain::{chaine, controle, depot, graphe, national, relief};
+use beta1_datachain::{chaine, controle, depot, graphe, index, national, relief};
 use clap::{Args, Parser, Subcommand};
 
 #[derive(Parser)]
@@ -60,6 +61,12 @@ enum Commande {
     Controle { dossiers: Vec<PathBuf> },
     /// Départements produits → graphe routier national (ordre CCH compris).
     Graphe {
+        #[arg(long)]
+        sortie: PathBuf,
+        dossiers: Vec<PathBuf>,
+    },
+    /// Départements produits → index national des tiles (en-têtes : drapeaux, bâti, habitants).
+    Index {
         #[arg(long)]
         sortie: PathBuf,
         dossiers: Vec<PathBuf>,
@@ -177,6 +184,9 @@ fn executer(cli: Cli) -> Res<ExitCode> {
         }
         Commande::Graphe { sortie, dossiers } => {
             println!("empreinte {}", graphe::executer(&dossiers, &sortie)?);
+        }
+        Commande::Index { sortie, dossiers } => {
+            println!("empreinte {}", index::executer(&dossiers, &sortie)?);
         }
         Commande::VerifierRelief { paquets } => {
             let mut mal = 0;
