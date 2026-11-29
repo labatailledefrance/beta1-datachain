@@ -9,7 +9,8 @@
 //!   communes et des côtes ([`national`]), production d'un département
 //!   ([`chaine`]) et contrôle des raccords entre départements ([`controle`]).
 //! - Après les départements : graphe routier national, ordre CCH compris
-//!   ([`graphe`]).
+//!   ([`graphe`]), index ([`index`]), carte ([`carte`]), liste des paquets
+//!   ([`paquets`]) ; masque des terres du monde ([`monde`]).
 
 pub mod empreinte;
 pub mod erreur;
@@ -27,10 +28,12 @@ pub mod gpkg;
 pub mod graphe;
 pub mod index;
 pub mod mesure;
+pub mod monde;
 pub mod national;
 pub mod nettoyage;
 pub mod objets;
 pub mod orchestre;
+pub mod paquets;
 pub mod population;
 pub mod portes;
 pub mod raster;

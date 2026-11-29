@@ -11,7 +11,7 @@
 //!   derives/insee/carreaux_1km_<mart|reun>.csv
 //! tiles/                         PVC « tiles »
 //!   <publication>.partiel/       en cours : national/, departements/, journaux/
-//!   <publication>/               terminée : departements/D029/…, graphe.bin, index.bin, carte/, MANIFESTE, COMPLET
+//!   <publication>/               terminée : departements/D029/…, graphe.bin, index.bin, carte/, paquets.bin, monde.bin, MANIFESTE, COMPLET
 //! ```
 //!
 //! Chaque résultat est écrit à part puis renommé : un résultat présent est
@@ -65,6 +65,8 @@ pub struct Plan {
     /// Carreaux de 200 m (Parquet) et zip des carreaux de 1 km.
     pub insee200: Option<PathBuf>,
     pub insee1k_zip: Option<PathBuf>,
+    /// Terres du monde (Natural Earth, shapefile).
+    pub terres: Option<PathBuf>,
 }
 
 /// Plan d'une publication à partir des sources du manifeste choisies.
@@ -82,6 +84,9 @@ pub fn planifier(sources: &[Source], racine: &Path) -> Result<Plan, String> {
         match s0.ressource.as_str() {
             "INSEE" if ed.contains("200M") => plan.insee200 = fichiers.first().cloned(),
             "INSEE" if ed.contains("1KM") => plan.insee1k_zip = fichiers.first().cloned(),
+            "NATURALEARTH" => {
+                plan.terres = fichiers.iter().find(|f| f.extension().is_some_and(|e| e == "shp")).cloned()
+            }
             "BDTOPO" => {
                 let z = zone(ed).ok_or_else(|| format!("{ed} : zone de projection inconnue"))?;
                 let sortie = derives.join(format!("gpkg/z{z}/{}.gpkg", s0.zone));

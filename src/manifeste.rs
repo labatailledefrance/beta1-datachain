@@ -15,15 +15,16 @@ use std::path::{Path, PathBuf};
 
 pub const EN_TETE: &str = "zone,ressource,edition,url,octets,md5,sha256";
 
-/// Hôtes autorisés : Géoplateforme de l'IGN, data.gouv.fr, INSEE.
-pub const HOTES: [&str; 3] = ["data.geopf.fr", "static.data.gouv.fr", "www.insee.fr"];
+/// Hôtes autorisés : Géoplateforme de l'IGN, data.gouv.fr, INSEE, et le dépôt
+/// de Natural Earth sur GitHub (fichier à une étiquette de version, SHA-256 au manifeste).
+pub const HOTES: [&str; 4] = ["data.geopf.fr", "static.data.gouv.fr", "www.insee.fr", "raw.githubusercontent.com"];
 
 /// Une ligne du manifeste : un fichier à télécharger.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Source {
     /// Département (`D029`, `D02A`, `D974`…) ou `FRANCE` pour une source nationale.
     pub zone: String,
-    /// Famille : `BDTOPO`, `RGEALTI`, `INSEE`.
+    /// Famille : `BDTOPO`, `RGEALTI`, `INSEE`, `NATURALEARTH`.
     pub ressource: String,
     /// Édition : dossier local du fichier.
     pub edition: String,
