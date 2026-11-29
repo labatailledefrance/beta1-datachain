@@ -12,6 +12,7 @@ Chaîne de données de la beta 1 de **La Bataille de France** : elle transforme 
 | Index national des tiles (`index.bin`) | fait |
 | Pyramide de la carte (`carte/`) | fait |
 | Liste des paquets (`paquets.bin`), masque du monde (`monde.bin`) | fait |
+| Lieux d'intérêt de la carte (`lieux.bin`) : mairies, ports, gares, pistes, enceintes militaires, centrales nucléaires des tiles ; FOB, CTM, poches de survivants écrits à la main | fait (barrages, hôpitaux, raffineries, armement, eau potable à venir) |
 | Publication adressée par ses entrées (manifeste + digest de l'image), binaire `datachain`, image signée | fait |
 | Job du chart `game` (PVC `sources` et `tiles`, [H-06](https://github.com/labatailledefrance/documentation/blob/main/OPEN-PROBLEMS.md#h-06--diffusion-des-tiles)) | à faire |
 
@@ -56,6 +57,7 @@ target/release/chaine index --sortie index.bin tiles-D029 …                   
 target/release/chaine carte --sortie carte tiles-D029 …                           # carte de fond (pyramide)
 target/release/chaine paquets --sortie paquets.bin D029 …                         # paquets de chaque département (client)
 target/release/chaine monde --source ne_10m_land.shp --sortie monde.bin           # masque des terres (globe du client)
+target/release/chaine lieux --sortie lieux.bin D029 …                             # lieux d'intérêt de la carte (client)
 ```
 
 ### Graphe routier national

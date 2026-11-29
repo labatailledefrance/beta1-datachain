@@ -76,6 +76,10 @@ case $ETAPE in
     attendue=$(tr -d '[:space:]' < "$ICI/monde.empreinte")
     echo "monde : $monde (attendu : $attendue)"
     test "$monde" = "$attendue"
+    lieux=$("$BIN/chaine" lieux --sortie "$D/lieux.bin" "$D/sortie" | awk '$1 == "empreinte" { print $2 }')
+    attendue=$(tr -d '[:space:]' < "$ICI/brest-lieux.empreinte")
+    echo "lieux : $lieux (attendu : $attendue)"
+    test "$lieux" = "$attendue"
     ;;
   *)
     echo "étape inconnue : $ETAPE (preparer ou verifier)" >&2

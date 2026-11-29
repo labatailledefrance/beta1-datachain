@@ -27,6 +27,7 @@ pub mod geo;
 pub mod gpkg;
 pub mod graphe;
 pub mod index;
+pub mod lieux;
 pub mod mesure;
 pub mod monde;
 pub mod national;
