@@ -11,6 +11,7 @@
 //! chaine carte --sortie carte DOSSIER…
 //! chaine paquets --sortie paquets.bin DOSSIER…
 //! chaine monde --source ne_10m_land.shp --sortie monde.bin
+//! chaine lieux --sortie lieux.bin DOSSIER…
 //! chaine verifier-relief PAQUET…
 //! ```
 
@@ -19,7 +20,7 @@ use std::process::ExitCode;
 
 use beta1_datachain::erreur::{Contexte, Res};
 use beta1_datachain::geo::TileId;
-use beta1_datachain::{carte, chaine, controle, depot, graphe, index, monde, national, paquets, relief};
+use beta1_datachain::{carte, chaine, controle, depot, graphe, index, lieux, monde, national, paquets, relief};
 use clap::{Args, Parser, Subcommand};
 
 #[derive(Parser)]
@@ -82,6 +83,12 @@ enum Commande {
     },
     /// Départements produits → liste des paquets de chaque département (client).
     Paquets {
+        #[arg(long)]
+        sortie: PathBuf,
+        dossiers: Vec<PathBuf>,
+    },
+    /// Départements produits (et liste écrite à la main) → lieux d'intérêt de la carte (client).
+    Lieux {
         #[arg(long)]
         sortie: PathBuf,
         dossiers: Vec<PathBuf>,
@@ -215,6 +222,9 @@ fn executer(cli: Cli) -> Res<ExitCode> {
         }
         Commande::Paquets { sortie, dossiers } => {
             println!("empreinte {}", paquets::executer(&dossiers, &sortie)?);
+        }
+        Commande::Lieux { sortie, dossiers } => {
+            println!("empreinte {}", lieux::executer(&dossiers, &sortie)?);
         }
         Commande::Monde { source, sortie } => {
             println!("empreinte {}", monde::executer(&source, &sortie)?);
