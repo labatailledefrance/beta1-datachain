@@ -9,6 +9,8 @@
 //! chaine graphe --sortie graphe.bin DOSSIER…
 //! chaine index --sortie index.bin DOSSIER…
 //! chaine carte --sortie carte DOSSIER…
+//! chaine paquets --sortie paquets.bin DOSSIER…
+//! chaine monde --source ne_10m_land.shp --sortie monde.bin
 //! chaine verifier-relief PAQUET…
 //! ```
 
@@ -17,7 +19,7 @@ use std::process::ExitCode;
 
 use beta1_datachain::erreur::{Contexte, Res};
 use beta1_datachain::geo::TileId;
-use beta1_datachain::{carte, chaine, controle, depot, graphe, index, national, relief};
+use beta1_datachain::{carte, chaine, controle, depot, graphe, index, monde, national, paquets, relief};
 use clap::{Args, Parser, Subcommand};
 
 #[derive(Parser)]
@@ -77,6 +79,19 @@ enum Commande {
         #[arg(long)]
         sortie: PathBuf,
         dossiers: Vec<PathBuf>,
+    },
+    /// Départements produits → liste des paquets de chaque département (client).
+    Paquets {
+        #[arg(long)]
+        sortie: PathBuf,
+        dossiers: Vec<PathBuf>,
+    },
+    /// Terres de Natural Earth (shapefile) → masque du monde (globe du client).
+    Monde {
+        #[arg(long)]
+        source: PathBuf,
+        #[arg(long)]
+        sortie: PathBuf,
     },
     /// Décode toutes les dalles de paquets de relief.
     VerifierRelief { paquets: Vec<PathBuf> },
@@ -197,6 +212,12 @@ fn executer(cli: Cli) -> Res<ExitCode> {
         }
         Commande::Carte { sortie, dossiers } => {
             println!("empreinte {}", carte::executer(&dossiers, &sortie)?);
+        }
+        Commande::Paquets { sortie, dossiers } => {
+            println!("empreinte {}", paquets::executer(&dossiers, &sortie)?);
+        }
+        Commande::Monde { source, sortie } => {
+            println!("empreinte {}", monde::executer(&source, &sortie)?);
         }
         Commande::VerifierRelief { paquets } => {
             let mut mal = 0;

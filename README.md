@@ -11,6 +11,7 @@ Chaîne de données de la beta 1 de **La Bataille de France** : elle transforme 
 | Graphe routier national (ordre CCH) | fait |
 | Index national des tiles (`index.bin`) | fait |
 | Pyramide de la carte (`carte/`) | fait |
+| Liste des paquets (`paquets.bin`), masque du monde (`monde.bin`) | fait |
 | Publication adressée par ses entrées (manifeste + digest de l'image), binaire `datachain`, image signée | fait |
 | Job du chart `game` (PVC `sources` et `tiles`, [H-06](https://github.com/labatailledefrance/documentation/blob/main/OPEN-PROBLEMS.md#h-06--diffusion-des-tiles)) | à faire |
 
@@ -53,6 +54,8 @@ target/release/chaine controle tiles-D029                                       
 target/release/chaine graphe --sortie graphe.bin tiles-D029 …                     # graphe routier, ordre CCH
 target/release/chaine index --sortie index.bin tiles-D029 …                       # index national (en-têtes)
 target/release/chaine carte --sortie carte tiles-D029 …                           # carte de fond (pyramide)
+target/release/chaine paquets --sortie paquets.bin D029 …                         # paquets de chaque département (client)
+target/release/chaine monde --source ne_10m_land.shp --sortie monde.bin           # masque des terres (globe du client)
 ```
 
 ### Graphe routier national
@@ -67,6 +70,8 @@ target/release/chaine carte --sortie carte tiles-D029 …                       
 
 `chaine carte` produit la pyramide de la carte (portée de P-26 `cartographier`, format de [beta1-common](https://github.com/labatailledefrance/beta1-common) `carte`) : tuiles de 250 × 250 pixels, onze niveaux de 1 km (4 m par pixel) à 1 024 km ; classe (mer, estran, champ, pré, bois, eau, bâti, routes), commune et 51 × 51 altitudes. Le niveau 0 se fait par bloc de 16 × 16 tiles (un paquet de tiles par département qui touche le bloc, lu d'un trait), chaque niveau au-dessus réduit les quatre paquets du niveau inférieur relus sur disque. Sortie : `carte/n<niveau>/<bx>_<by>.p07`, `carte/VERSION`, `carte/EMPREINTE`. Même empreinte à 1 et 16 threads. Finistère : 57 Mo, 18 s ; France sur srv : 4,4 Go (niveau 0 : 2,9 Go), 15 min à 16 threads.
 
+`chaine paquets` liste les paquets `bloc_x…_y….p07` de chaque département (dossiers nommés `Dxxx`) et écrit `paquets.bin` (format `paquets` de [beta1-common](https://github.com/labatailledefrance/beta1-common)) : le client, qui lit les tiles par plages HTTP, y trouve dans quels départements chercher le paquet d'une tile. `chaine monde` rastérise les terres de Natural Earth 10 m v5.1.2 (domaine public, shapefile pris sur le dépôt GitHub à son étiquette de version, SHA-256 au manifeste) en 8 192 × 4 096 pixels, centre de pixel dans le polygone, règle pair-impair (format `monde`) : le globe du client, 0,12 Mo, 0,8 s. Tous deux sont recalculés à chaque publication (quelques secondes).
+
 Le relief vient du RGE ALTI 1 m seul, le 5 m en secours ([B-01](https://github.com/labatailledefrance/documentation/blob/main/OPEN-PROBLEMS.md#b-01--chaîne-de-traitement-des-données-ign)).
 
 ### Jeu d'essai de Brest
@@ -80,7 +85,7 @@ essais/brest.sh verifier /tmp/essai   # 12 s, 2,8 Go de mémoire
 
 ## Publication complète : `datachain`
 
-Ce que lance le Job du chart `game` ([H-06](https://github.com/labatailledefrance/documentation/blob/main/OPEN-PROBLEMS.md#h-06--diffusion-des-tiles)) : sources (téléchargement avec reprise), dérivés (GeoPackage, paquets de relief, carreaux de 1 km), référence nationale par zone, un processus `chaine` par département, contrôle croisé (raccords entre départements), graphe routier national, index national, carte de fond, puis publication. Le manifeste est **compilé dans le binaire** : le digest de l'image fixe les sources.
+Ce que lance le Job du chart `game` ([H-06](https://github.com/labatailledefrance/documentation/blob/main/OPEN-PROBLEMS.md#h-06--diffusion-des-tiles)) : sources (téléchargement avec reprise), dérivés (GeoPackage, paquets de relief, carreaux de 1 km), référence nationale par zone, un processus `chaine` par département, contrôle croisé (raccords entre départements), graphe routier national, index national, carte de fond, liste des paquets et masque du monde, puis publication. Le manifeste est **compilé dans le binaire** : le digest de l'image fixe les sources.
 
 ```sh
 datachain --sources /donnees/sources --tiles /donnees/tiles --publication <id> [--zones D029,D974] [--processus 2 --threads 8]
@@ -90,7 +95,7 @@ datachain --sources /donnees/sources --tiles /donnees/tiles --publication <id> [
 sources/<édition>/<fichier>            fichiers du manifeste (PVC « sources »)
 sources/derives/{gpkg,relief,insee}/   dérivés, réutilisés d'une publication à l'autre
 tiles/<id>.partiel/                    publication en cours (PVC « tiles »)
-tiles/<id>/departements/D029/…         publication terminée, avec graphe.bin, index.bin, carte/, MANIFESTE (empreinte par département, du graphe, de l'index et de la carte) et COMPLET
+tiles/<id>/departements/D029/…         publication terminée, avec graphe.bin, index.bin, carte/, paquets.bin, monde.bin, MANIFESTE (empreinte par département, du graphe, de l'index, de la carte, des paquets et du monde) et COMPLET
 ```
 
 **Départements repris d'une publication à l'autre** : chaque département produit porte une clé (`CLE`, hash de ses sources, du relief et de la référence nationale de sa zone, des carreaux de l'INSEE, de la version de sa production et de l'empreinte de l'essai de Brest). Un département de même clé dans une autre publication du volume, complète ou interrompue, est repris par liens physiques : une nouvelle image qui ne change que le graphe ne refait que le graphe (Finistère : 36 s au lieu de 314). Une modification de la sortie d'un département change l'empreinte de Brest ; si Brest ne la voit pas (outre-mer, montagne…), monter `reutilisation::VERSION`. `datachain --adopter --publication <id>` écrit les clés d'une publication produite par une image antérieure au même code de département.

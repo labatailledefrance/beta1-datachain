@@ -287,7 +287,16 @@ fn executer(cli: &Cli) -> Res<()> {
     let f = carte.join("EMPREINTE");
     let empreinte_carte = fs::read_to_string(&f).ctx(f.display())?.trim().to_owned();
 
-    // 9. Manifeste de la publication, marqueur, renommage.
+    // 9. Liste des paquets et masque du monde (client) : quelques secondes,
+    // recalculés à chaque publication.
+    let paquets = travail.join("paquets.bin");
+    let dossiers: Vec<PathBuf> = plan.departements.keys().map(|d| travail.join("departements").join(d)).collect();
+    let empreinte_paquets = beta1_datachain::paquets::executer(&dossiers, &paquets)?;
+    let terres = plan.terres.as_ref().ctx("terres de Natural Earth absentes du manifeste")?;
+    let empreinte_monde = beta1_datachain::monde::executer(terres, &travail.join("monde.bin"))?;
+    journal(&format!("paquets {empreinte_paquets}, monde {empreinte_monde}"));
+
+    // 10. Manifeste de la publication, marqueur, renommage.
     let mut m = format!("publication {}\nversion {}\n", cli.publication, env!("CARGO_PKG_VERSION"));
     for (d, e) in &empreintes {
         m.push_str(&format!("{d} {e}\n"));
@@ -295,6 +304,8 @@ fn executer(cli: &Cli) -> Res<()> {
     m.push_str(&format!("graphe {empreinte_graphe}\n"));
     m.push_str(&format!("index {empreinte_index}\n"));
     m.push_str(&format!("carte {empreinte_carte}\n"));
+    m.push_str(&format!("paquets {empreinte_paquets}\n"));
+    m.push_str(&format!("monde {empreinte_monde}\n"));
     fs::write(travail.join("MANIFESTE"), m).ctx("MANIFESTE")?;
     fs::write(travail.join(reutilisation::FICHIER), format!("{cle_ensemble}\n")).ctx("CLE")?;
     fs::write(travail.join("COMPLET"), "").ctx("COMPLET")?;

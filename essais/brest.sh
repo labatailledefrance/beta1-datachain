@@ -4,7 +4,9 @@
 # essais/brest.empreinte ; puis leur graphe routier (ordre CCH compris),
 # comparé à essais/brest-graphe.empreinte, et leur index national, comparé à
 # essais/brest-index.empreinte, et leur carte de fond, comparée à
-# essais/brest-carte.empreinte. La CI le lance à chaque PR.
+# essais/brest-carte.empreinte ; puis la liste de leurs paquets, comparée à
+# essais/brest-paquets.empreinte, et le masque du monde (Natural Earth),
+# comparé à essais/monde.empreinte. La CI le lance à chaque PR.
 #
 #   essais/brest.sh preparer DOSSIER   sources → entrées (GeoPackage, relief réduit, national) ; ~5 Go téléchargés
 #   essais/brest.sh verifier DOSSIER   entrées → tiles, comparées à l'empreinte attendue
@@ -27,7 +29,7 @@ case $ETAPE in
   preparer)
     mkdir -p "$D/entrees/relief"
     "$BIN/sources" --manifeste "$RACINE/sources/manifeste.csv" telecharger --destination "$D/sources" \
-      --zones D029,FRANCE --editions BDTOPO,RGEALTI,FILOSOFI_2021_CARREAUX_200M
+      --zones D029,FRANCE --editions BDTOPO,RGEALTI,FILOSOFI_2021_CARREAUX_200M,NATURALEARTH_5-1-2_10M_LAND
     "$BIN/chaine" extraire --source "$D"/sources/BDTOPO_*_D029_*/*.7z --sortie "$D/entrees/D029.gpkg"
     for pas in 1M 5M; do
       p=$(tr M m <<<"$pas")
@@ -36,6 +38,7 @@ case $ETAPE in
     done
     "$BIN/chaine" national --source "$D/entrees/D029.gpkg" --sortie "$D/entrees/national-z0.bin"
     cp "$D"/sources/FILOSOFI_2021_CARREAUX_200M/*.parquet "$D/entrees/carreaux-200m.parquet"
+    cp "$D"/sources/NATURALEARTH_5-1-2_10M_LAND/ne_10m_land.shp "$D/entrees/"
     # Les archives ne servent plus : place libérée sur le runner.
     rm -rf "$D/sources"
     ;;
@@ -63,6 +66,16 @@ case $ETAPE in
     attendue=$(tr -d '[:space:]' < "$ICI/brest-carte.empreinte")
     echo "carte : $carte (attendu : $attendue)"
     test "$carte" = "$attendue"
+    # La liste des paquets nomme les départements par leur dossier.
+    mkdir -p "$D/depts" && ln -sfn ../sortie "$D/depts/D029"
+    paquets=$("$BIN/chaine" paquets --sortie "$D/paquets.bin" "$D/depts/D029" | awk '$1 == "empreinte" { print $2 }')
+    attendue=$(tr -d '[:space:]' < "$ICI/brest-paquets.empreinte")
+    echo "paquets : $paquets (attendu : $attendue)"
+    test "$paquets" = "$attendue"
+    monde=$("$BIN/chaine" monde --source "$D/entrees/ne_10m_land.shp" --sortie "$D/monde.bin" | awk '$1 == "empreinte" { print $2 }')
+    attendue=$(tr -d '[:space:]' < "$ICI/monde.empreinte")
+    echo "monde : $monde (attendu : $attendue)"
+    test "$monde" = "$attendue"
     ;;
   *)
     echo "étape inconnue : $ETAPE (preparer ou verifier)" >&2
