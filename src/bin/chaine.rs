@@ -20,7 +20,7 @@ use std::process::ExitCode;
 
 use beta1_datachain::erreur::{Contexte, Res};
 use beta1_datachain::geo::TileId;
-use beta1_datachain::{carte, chaine, controle, depot, graphe, index, lieux, monde, national, paquets, relief};
+use beta1_datachain::{carte, chaine, controle, depot, graphe, index, lieux, meteo, monde, national, paquets, relief};
 use clap::{Args, Parser, Subcommand};
 
 #[derive(Parser)]
@@ -99,6 +99,17 @@ enum Commande {
         source: PathBuf,
         #[arg(long)]
         sortie: PathBuf,
+    },
+    /// Prévisions ARPEGE de Météo-France (dernier run publié) → `<sortie>/meteo.bin` (A-11).
+    Meteo {
+        #[arg(long)]
+        sortie: PathBuf,
+        /// Téléchargements simultanés.
+        #[arg(long, default_value_t = 8)]
+        connexions: usize,
+        /// Dernière échéance gardée (heures, 48 au plus ; moins pour un essai).
+        #[arg(long, default_value_t = 48)]
+        heures: u32,
     },
     /// Décode toutes les dalles de paquets de relief.
     VerifierRelief { paquets: Vec<PathBuf> },
@@ -228,6 +239,10 @@ fn executer(cli: Cli) -> Res<ExitCode> {
         }
         Commande::Monde { source, sortie } => {
             println!("empreinte {}", monde::executer(&source, &sortie)?);
+        }
+        Commande::Meteo { sortie, connexions, heures } => {
+            let (run, nouveau) = meteo::executer(&sortie, connexions, heures)?;
+            println!("run {}{}", meteo::iso(run), if nouveau { "" } else { " (déjà là)" });
         }
         Commande::VerifierRelief { paquets } => {
             let mut mal = 0;

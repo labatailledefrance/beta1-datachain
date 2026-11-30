@@ -58,7 +58,12 @@ target/release/chaine carte --sortie carte tiles-D029 …                       
 target/release/chaine paquets --sortie paquets.bin D029 …                         # paquets de chaque département (client)
 target/release/chaine monde --source ne_10m_land.shp --sortie monde.bin           # masque des terres (globe du client)
 target/release/chaine lieux --sortie lieux.bin D029 …                             # lieux d'intérêt de la carte (client)
+target/release/chaine meteo --sortie /meteo                                       # prévisions ARPEGE → meteo.bin (CronJob)
 ```
+
+### Météo réelle
+
+`chaine meteo` (A-11) prend le dernier run du modèle global **ARPEGE** au quart de degré de Météo-France (paquet de surface `SP1`, quatre runs par jour, Licence Ouverte 2.0), publié **sans jeton** sur le stockage objet `meteofrance-pnt`. Elle lit l'en-tête de chaque message GRIB2 par plages HTTP, ne télécharge que les paramètres utiles (vent à 10 m, rafales, température et humidité à 2 m, nébulosité, précipitations et neige ; environ 280 Mo pour 48 h), les décode (compression CCSDS du gabarit 5.42, décodeur écrit ici, `src/aec.rs`) et garde une grille par territoire (métropole et Corse, Antilles, Guyane, La Réunion, Mayotte, Saint-Pierre-et-Miquelon) : `meteo.bin` (format `meteo` de [beta1-common](https://github.com/labatailledefrance/beta1-common), 49 échéances horaires). Pluie et neige sont des cumuls depuis le run, différenciés en mm/h. Rien n'est écrit si le fichier porte déjà le dernier run ; l'écriture est atomique (renommage). Le CronJob `meteo` du chart `game` la lance toutes les heures ; `--heures 2` sert aux essais.
 
 ### Graphe routier national
 
