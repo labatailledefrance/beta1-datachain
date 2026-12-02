@@ -443,40 +443,11 @@ pub fn charge(p: Option<&Pont>, a: &RoadAttr, long_mm: u32) -> u16 {
     PALIERS[k.clamp(0, 4) as usize]
 }
 
-/// Arcs (2e : u → v, 2e + 1 : v → u) rangés par nœud de départ, comme le
-/// serveur les donne à la CCH : (début par nœud, arc à chaque position, tête de chaque arc).
-/// L'arc d'entrée `p` de la CCH est la position `p` : le serveur doit ranger
-/// ses arcs exactement ainsi pour personnaliser la structure de [`crate::cch`].
-pub fn arcs(g: &RoadGraph) -> (Vec<u32>, Vec<u32>, Vec<u32>) {
-    let (n, m) = (g.node_count(), g.edge_count());
-    let mut tete = vec![0u32; 2 * m];
-    let mut queue = vec![0u32; 2 * m];
-    for e in 0..m {
-        (queue[2 * e], tete[2 * e]) = (g.u[e], g.v[e]);
-        (queue[2 * e + 1], tete[2 * e + 1]) = (g.v[e], g.u[e]);
-    }
-    let mut deb = vec![0u32; n + 1];
-    for &q in &queue {
-        deb[q as usize + 1] += 1;
-    }
-    for k in 0..n {
-        deb[k + 1] += deb[k];
-    }
-    let mut cur = deb.clone();
-    let mut arc = vec![0u32; 2 * m];
-    for (a, &q) in queue.iter().enumerate() {
-        arc[cur[q as usize] as usize] = a as u32;
-        cur[q as usize] += 1;
-    }
-    (deb, arc, tete)
-}
-
-/// Ordre CCH par dissection imbriquée (flot inertiel), sur les arcs rangés.
+/// Ordre CCH par dissection imbriquée (flot inertiel), sur les arcs rangés (`RoadGraph::csr`).
 fn ordre_cch(g: &RoadGraph) -> Vec<u32> {
     let n = g.node_count();
-    let (deb, arc, tete) = arcs(g);
+    let (deb, head, _) = g.csr();
     let tail: Vec<u32> = (0..n).flat_map(|x| std::iter::repeat_n(x as u32, (deb[x + 1] - deb[x]) as usize)).collect();
-    let head: Vec<u32> = arc.iter().map(|&a| tete[a as usize]).collect();
     let lat: Vec<f32> = g.nodes.iter().map(|p| (p[1] as f64 / 16000.0) as f32).collect();
     let lon: Vec<f32> = g.nodes.iter().map(|p| (p[0] as f64 / 16000.0) as f32).collect();
     cch::inertial_order(n as u32, &tail, &head, &lat, &lon)

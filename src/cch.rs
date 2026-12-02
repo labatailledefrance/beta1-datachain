@@ -6,7 +6,8 @@
 //! par `Cch::save_struct`, **non compressé** : le serveur le relit par `mmap`
 //! (`CchBundle::open`, requêtes sans copie) ou dans le tas (`Cch::load_struct`,
 //! personnalisation). Entrée : les arcs du graphe rangés par nœud de départ
-//! ([`graphe::arcs`] : l'arc d'entrée `p` est la position `p`), ordre de
+//! (`RoadGraph::csr` de beta1-common, partagé avec le serveur : l'arc d'entrée
+//! `p` est la position `p`), ordre de
 //! contraction `RoadGraph::order`. Analogie : la chaîne livre l'arbre de
 //! routage déjà agrégé ; le serveur n'y applique que ses coûts de liens.
 //!
@@ -22,7 +23,6 @@ use ::cch::{Cch, CchBundle};
 use beta1_common::graph::RoadGraph;
 
 use crate::erreur::{Contexte, Res};
-use crate::graphe;
 
 /// Nom du fichier dans la publication.
 pub const FICHIER: &str = "cch.bin";
@@ -55,9 +55,9 @@ pub fn accorde(e: &Entete, g: &RoadGraph) -> bool {
 
 /// Structure CCH du graphe (arcs rangés par nœud de départ, ordre livré).
 pub fn construire(g: &RoadGraph) -> Cch {
-    let (debut, arc, tete) = graphe::arcs(g);
-    let head = arc.iter().map(|&a| tete[a as usize]).collect();
-    let csr = Graph { first_out: debut, head, weight: vec![1; arc.len()] };
+    let (debut, head, _) = g.csr();
+    let weight = vec![1; head.len()];
+    let csr = Graph { first_out: debut, head, weight };
     Cch::build(&csr, &g.order)
 }
 
@@ -170,7 +170,7 @@ mod tests {
         assert_eq!(e.arcs_cch, c.cch_arc_count() as u64);
         // Relue dans le tas : même personnalisation, mêmes chemins.
         let relue = Cch::load_struct(&f).unwrap();
-        let (debut, arc, tete) = graphe::arcs(&g);
+        let (debut, tete, arc) = g.csr();
         let poids: Vec<u32> = arc.iter().map(|&a| 10 + a).collect();
         let (m1, m2) = (c.customize(&poids), relue.customize(&poids));
         assert_eq!((m1.forward.clone(), m1.backward.clone()), (m2.forward, m2.backward));
