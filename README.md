@@ -1,20 +1,22 @@
 # beta1-datachain
 
-Chaîne de données de la beta 1 de **La Bataille de France** : elle transforme les données ouvertes de l'IGN (BD TOPO, RGE ALTI 1 m) et de l'INSEE (carreaux de population) en **tiles** de 1 km, que le serveur publie et que le client télécharge à la demande.
+Chaîne de données de la beta 1 de **La Bataille de France** : elle transforme les données ouvertes de l'IGN (BD TOPO, RGE ALTI 1 m) et de l'INSEE (carreaux de population) en **tiles** de 1 km, produites et publiées par le Job `datachain`, servies par le serveur de données (nginx, image `donnees`) et téléchargées par le client à la demande.
 
-**En construction** : le code est porté des prototypes P-07 et P-26, étape par étape.
+Code porté des prototypes P-07 et P-26 ; lancé par le chart `game` (Job `datachain-<hash>`, CronJob `meteo`) depuis sa version 0.2.0.
 
 | Étape | État |
 |---|---|
 | Manifeste des sources et téléchargement | fait |
 | Chaîne (un processus par département), jeu d'essai de Brest en CI | fait |
 | Graphe routier national (ordre CCH) | fait |
+| Structure CCH (`cch.bin`, relue par mmap au serveur) | fait |
 | Index national des tiles (`index.bin`) | fait |
 | Pyramide de la carte (`carte/`) | fait |
 | Liste des paquets (`paquets.bin`), masque du monde (`monde.bin`) | fait |
 | Lieux d'intérêt de la carte (`lieux.bin`) : mairies, ports, gares, pistes, enceintes militaires, centrales nucléaires des tiles ; FOB, CTM, poches de survivants écrits à la main | fait (barrages, hôpitaux, raffineries, armement, eau potable à venir) |
-| Publication adressée par ses entrées (manifeste + digest de l'image), binaire `datachain`, image signée | fait |
-| Job du chart `game` (PVC `sources` et `tiles`, [H-06](https://github.com/labatailledefrance/documentation/blob/main/OPEN-PROBLEMS.md#h-06--diffusion-des-tiles)) | à faire |
+| Publication adressée par ses entrées (hash du digest de l'image, qui contient le manifeste des sources, et des zones), binaire `datachain`, image signée | fait |
+| Job du chart `game` (PVC `sources` et `tiles`, [H-06](https://github.com/labatailledefrance/documentation/blob/main/OPEN-PROBLEMS.md#h-06--diffusion-des-tiles)) | fait (chart 0.2.0) |
+| CronJob `meteo` (`chaine meteo`, même image) | fait |
 
 Format des tiles (en-tête, sections, relief, codes) et géographie : [beta1-common](https://github.com/labatailledefrance/beta1-common) `tile`, partagé avec le serveur et le client ; la chaîne n'y ajoute que la compression zstd. `chaine controle` relit chaque tile avec les décodeurs du jeu.
 
@@ -53,6 +55,7 @@ target/release/chaine departement --gpkg D029.gpkg --dept 29 --zone 0 \
   --national national-z0.bin --relief relief --insee200 carreaux-200m.parquet --sortie tiles-D029
 target/release/chaine controle tiles-D029                                         # décodage, doublons, raccords
 target/release/chaine graphe --sortie graphe.bin tiles-D029 …                     # graphe routier, ordre CCH
+target/release/chaine cch --graphe graphe.bin --sortie cch.bin                    # structure CCH (mmap au serveur)
 target/release/chaine index --sortie index.bin tiles-D029 …                       # index national (en-têtes)
 target/release/chaine carte --sortie carte tiles-D029 …                           # carte de fond (pyramide)
 target/release/chaine paquets --sortie paquets.bin D029 …                         # paquets de chaque département (client)
@@ -69,6 +72,8 @@ target/release/chaine meteo --sortie /meteo                                     
 
 `chaine graphe` lit les routes carrossables et les ponts de toutes les tiles des départements donnés, recoud les tronçons coupés aux bords des tiles et des départements, associe les ponts (charge limite par heuristique, [B-03](https://github.com/labatailledefrance/documentation/blob/main/OPEN-PROBLEMS.md#b-03--charge-limite-des-ponts)), puis calcule l'ordre CCH (dissection imbriquée par flot inertiel, crate `cch`, [A-07](https://github.com/labatailledefrance/documentation/blob/main/OPEN-PROBLEMS.md#a-07--recherche-de-chemin)). Sortie : `graphe.bin`, au format de [beta1-common](https://github.com/labatailledefrance/beta1-common) `graph`, relu avant d'être écrit. Finistère : 246 661 nœuds, 294 574 arêtes, 15,3 Mo, 8 s ; mêmes octets que P-26, à 1 comme à 16 threads.
 
+`chaine cch` construit la **structure CCH** de ce graphe une fois pour toutes, au lieu de chaque démarrage du serveur (France : 20 s et environ 2,5 Go de pic). Format `CCH_STRC` version 1 de la crate `cch` (celui de RoutingKit), non compressé : le serveur l'ouvre par `mmap` pour les requêtes (`CchBundle::open`) et la charge le temps de personnaliser ses classes d'itinéraire (`Cch::load_struct`). Entrée : les arcs `2e` (u → v) et `2e + 1` (v → u) rangés par nœud de départ dans l'ordre de leurs numéros (l'arc d'entrée `p` est la position `p`, même rangement qu'au serveur), ordre de contraction du graphe. Le fichier est relu par `mmap` avant d'être publié et comparé à la structure construite. Finistère et Manche : 400 000 nœuds, 1,2 M d'arcs CCH, 35,6 Mo en 1,3 s ; mêmes octets à 1 comme à tous les threads.
+
 ### Index national
 
 `chaine index` lit l'en-tête de chaque tile des départements donnés (26 octets à son décalage dans le paquet, rien de décompressé) et écrit `index.bin`, au format de [beta1-common](https://github.com/labatailledefrance/beta1-common) `index` : drapeaux, part de bâti et habitants de chaque tile, relu avant d'être écrit. Le serveur y trouve la population de départ des tiles inertes, le client la France vue de loin, sans lire un seul paquet. Finistère : 18 323 tiles, 20 ko, 0,1 s ; France sur srv, à froid : 790 759 tiles, 64,9 M d'habitants, 414 s à un thread (plus de deux fois plus lent à deux : les têtes de lecture cherchent), fichier de 1,2 Mo ; `datachain` le lance donc à un thread. Les paquets rangent les tiles par ix **dans leur zone** : la zone est celle de l'en-tête.
@@ -83,7 +88,7 @@ Le relief vient du RGE ALTI 1 m seul, le 5 m en secours ([B-01](https://github.c
 
 ### Jeu d'essai de Brest
 
-[`essais/brest.sh`](essais/brest.sh) produit 25 tiles autour de Brest depuis les vraies sources du Finistère et compare leur empreinte à [`essais/brest.empreinte`](essais/brest.empreinte), puis celle de leur graphe routier à [`essais/brest-graphe.empreinte`](essais/brest-graphe.empreinte). La CI le lance à chaque PR ; les entrées préparées (3,2 Go) sont en cache, l'IGN n'est sollicité qu'au changement d'édition. Une modification voulue de la sortie met à jour l'empreinte dans la même PR.
+[`essais/brest.sh`](essais/brest.sh) produit 25 tiles autour de Brest depuis les vraies sources du Finistère et compare leur empreinte à [`essais/brest.empreinte`](essais/brest.empreinte), puis celle de leur graphe routier à [`essais/brest-graphe.empreinte`](essais/brest-graphe.empreinte) et de sa structure CCH à [`essais/brest-cch.empreinte`](essais/brest-cch.empreinte). La CI le lance à chaque PR ; les entrées préparées (3,2 Go) sont en cache, l'IGN n'est sollicité qu'au changement d'édition. Une modification voulue de la sortie met à jour l'empreinte dans la même PR.
 
 ```sh
 essais/brest.sh preparer /tmp/essai   # ~5 Go téléchargés, 3 min
@@ -92,7 +97,7 @@ essais/brest.sh verifier /tmp/essai   # 12 s, 2,8 Go de mémoire
 
 ## Publication complète : `datachain`
 
-Ce que lance le Job du chart `game` ([H-06](https://github.com/labatailledefrance/documentation/blob/main/OPEN-PROBLEMS.md#h-06--diffusion-des-tiles)) : sources (téléchargement avec reprise), dérivés (GeoPackage, paquets de relief, carreaux de 1 km), référence nationale par zone, un processus `chaine` par département, contrôle croisé (raccords entre départements), graphe routier national, index national, carte de fond, liste des paquets et masque du monde, puis publication. Le manifeste est **compilé dans le binaire** : le digest de l'image fixe les sources.
+Ce que lance le Job du chart `game` ([H-06](https://github.com/labatailledefrance/documentation/blob/main/OPEN-PROBLEMS.md#h-06--diffusion-des-tiles)) : sources (téléchargement avec reprise), dérivés (GeoPackage, paquets de relief, carreaux de 1 km), référence nationale par zone, un processus `chaine` par département, contrôle croisé (raccords entre départements), graphe routier national, structure CCH, index national, carte de fond, liste des paquets et masque du monde, puis publication. Le manifeste est **compilé dans le binaire** : le digest de l'image fixe les sources.
 
 ```sh
 datachain --sources /donnees/sources --tiles /donnees/tiles --publication <id> [--zones D029,D974] [--processus 2 --threads 8]
@@ -102,12 +107,12 @@ datachain --sources /donnees/sources --tiles /donnees/tiles --publication <id> [
 sources/<édition>/<fichier>            fichiers du manifeste (PVC « sources »)
 sources/derives/{gpkg,relief,insee}/   dérivés, réutilisés d'une publication à l'autre
 tiles/<id>.partiel/                    publication en cours (PVC « tiles »)
-tiles/<id>/departements/D029/…         publication terminée, avec graphe.bin, index.bin, carte/, paquets.bin, monde.bin, MANIFESTE (empreinte par département, du graphe, de l'index, de la carte, des paquets et du monde) et COMPLET
+tiles/<id>/departements/D029/…         publication terminée, avec graphe.bin, cch.bin, index.bin, carte/, paquets.bin, monde.bin, MANIFESTE (empreinte par département, du graphe, de la CCH, de l'index, de la carte, des paquets et du monde) et COMPLET
 ```
 
 **Départements repris d'une publication à l'autre** : chaque département produit porte une clé (`CLE`, hash de ses sources, du relief et de la référence nationale de sa zone, des carreaux de l'INSEE, de la version de sa production et de l'empreinte de l'essai de Brest). Un département de même clé dans une autre publication du volume, complète ou interrompue, est repris par liens physiques : une nouvelle image qui ne change que le graphe ne refait que le graphe (Finistère : 36 s au lieu de 314). Une modification de la sortie d'un département change l'empreinte de Brest ; si Brest ne la voit pas (outre-mer, montagne…), monter `reutilisation::VERSION`. `datachain --adopter --publication <id>` écrit les clés d'une publication produite par une image antérieure au même code de département.
 
-**Contrôle croisé et graphe repris** de même : ils ne lisent que les tiles, et une publication complète porte à sa racine une clé d'ensemble (`CLE`), hash des empreintes de ses départements (leur contenu produit), de `reutilisation::VERSION_ENSEMBLE` et de l'empreinte du graphe de Brest. Une publication de même clé d'ensemble prête son `graphe.bin` et ses journaux de contrôle et de graphe par liens physiques : une nouvelle image qui ne change pas les tiles publie la France en quelques minutes au lieu de 2 h (contrôle 1 h 15, graphe 45 min), Finistère en 0,5 s au lieu de 290. Si le contrôle ou le graphe change sans que le graphe de Brest le voie, monter `VERSION_ENSEMBLE`. L'**index national** ne dépend lui aussi que des tiles : il est repris d'une publication complète de même clé d'ensemble qui en a un lisible, cherché à part (les publications d'avant l'index gardent leur contrôle et leur graphe), sinon lu. La **carte de fond** de même, si elle est finie et de la même version (`carte::VERSION`, à monter à tout changement de sa sortie). `--adopter` écrit aussi cette clé dans une publication complète.
+**Contrôle croisé et graphe repris** de même : ils ne lisent que les tiles, et une publication complète porte à sa racine une clé d'ensemble (`CLE`), hash des empreintes de ses départements (leur contenu produit), de `reutilisation::VERSION_ENSEMBLE` et de l'empreinte du graphe de Brest. Une publication de même clé d'ensemble prête son `graphe.bin` et ses journaux de contrôle et de graphe par liens physiques : une nouvelle image qui ne change pas les tiles publie la France en quelques minutes au lieu de 2 h (contrôle 1 h 15, graphe 45 min), Finistère en 0,5 s au lieu de 290. Si le contrôle ou le graphe change sans que le graphe de Brest le voie, monter `VERSION_ENSEMBLE`. L'**index national** ne dépend lui aussi que des tiles : il est repris d'une publication complète de même clé d'ensemble qui en a un lisible, cherché à part (les publications d'avant l'index gardent leur contrôle et leur graphe), sinon lu. La **structure CCH** ne dépend que du graphe : elle est reprise d'une publication complète dont la ligne `graphe` du MANIFESTE est la même, après vérification de son empreinte (ligne `cch`), sinon construite. La **carte de fond** de même, si elle est finie et de la même version (`carte::VERSION`, à monter à tout changement de sa sortie). `--adopter` écrit aussi cette clé dans une publication complète.
 
 Une fois la publication complète (ou déjà là), le Job **supprime les anciennes** : il garde la courante et la plus récente des autres (`--garder 1` : les pods de la version précédente la servent encore pendant la bascule), supprime les autres publications complètes et les `.partiel` sans écriture depuis 24 h ; une production en cours n'est jamais touchée.
 

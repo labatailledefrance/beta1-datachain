@@ -445,7 +445,9 @@ pub fn charge(p: Option<&Pont>, a: &RoadAttr, long_mm: u32) -> u16 {
 
 /// Arcs (2e : u → v, 2e + 1 : v → u) rangés par nœud de départ, comme le
 /// serveur les donne à la CCH : (début par nœud, arc à chaque position, tête de chaque arc).
-fn arcs(g: &RoadGraph) -> (Vec<u32>, Vec<u32>, Vec<u32>) {
+/// L'arc d'entrée `p` de la CCH est la position `p` : le serveur doit ranger
+/// ses arcs exactement ainsi pour personnaliser la structure de [`crate::cch`].
+pub fn arcs(g: &RoadGraph) -> (Vec<u32>, Vec<u32>, Vec<u32>) {
     let (n, m) = (g.node_count(), g.edge_count());
     let mut tete = vec![0u32; 2 * m];
     let mut queue = vec![0u32; 2 * m];

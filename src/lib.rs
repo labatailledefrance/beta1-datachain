@@ -20,6 +20,7 @@ pub mod telechargement;
 
 pub mod aec;
 pub mod carte;
+pub mod cch;
 pub mod chaine;
 pub mod controle;
 pub mod depot;
