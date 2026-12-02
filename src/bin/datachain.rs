@@ -14,6 +14,7 @@ use std::process::{Command, ExitCode, Stdio};
 use std::sync::Mutex;
 use std::time::Instant;
 
+use beta1_datachain::cch;
 use beta1_datachain::erreur::{Contexte, Erreur, Res};
 use beta1_datachain::manifeste::{self, Source};
 use beta1_datachain::nettoyage;
@@ -246,6 +247,22 @@ fn executer(cli: &Cli) -> Res<()> {
     let empreinte_graphe = blake3::hash(&b).to_hex()[..16].to_string();
     drop(b);
 
+    // 6 bis. Structure CCH du graphe, relue par mmap au serveur : reprise d'une
+    // publication complète de même graphe, sinon construite (France : ~20 s).
+    let fichier_cch = travail.join(cch::FICHIER);
+    if !fichier_cch.exists() {
+        if let Some(src) = cch::trouver(&cli.tiles, &cli.publication, &empreinte_graphe) {
+            fs::hard_link(&src, &fichier_cch).ctx(fichier_cch.display())?;
+            journal(&format!("cch : reprise de {}", src.display()));
+        } else {
+            let a = vec!["cch".into(), "--graphe".into(), arg(&graphe), "--sortie".into(), arg(&fichier_cch)];
+            let t = Instant::now();
+            executer_commande(&chaine, &a, &journaux.join("cch.log"), cli.processus * cli.threads)?;
+            journal(&format!("cch : {:.0} s", t.elapsed().as_secs_f64()));
+        }
+    }
+    let empreinte_cch = cch::empreinte(&fichier_cch)?;
+
     // 7. Index national des tiles (en-têtes) : repris d'une publication de même
     // clé d'ensemble qui l'a, sinon lu (une lecture de 26 octets par tile).
     let index = travail.join("index.bin");
@@ -303,6 +320,7 @@ fn executer(cli: &Cli) -> Res<()> {
         m.push_str(&format!("{d} {e}\n"));
     }
     m.push_str(&format!("graphe {empreinte_graphe}\n"));
+    m.push_str(&format!("cch {empreinte_cch}\n"));
     m.push_str(&format!("index {empreinte_index}\n"));
     m.push_str(&format!("carte {empreinte_carte}\n"));
     m.push_str(&format!("paquets {empreinte_paquets}\n"));

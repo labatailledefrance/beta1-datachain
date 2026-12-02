@@ -7,6 +7,7 @@
 //! chaine departement --gpkg D029.gpkg --dept 29 --zone 0 --national … --relief … --sortie …
 //! chaine controle DOSSIER…
 //! chaine graphe --sortie graphe.bin DOSSIER…
+//! chaine cch --graphe graphe.bin --sortie cch.bin
 //! chaine index --sortie index.bin DOSSIER…
 //! chaine carte --sortie carte DOSSIER…
 //! chaine paquets --sortie paquets.bin DOSSIER…
@@ -20,7 +21,9 @@ use std::process::ExitCode;
 
 use beta1_datachain::erreur::{Contexte, Res};
 use beta1_datachain::geo::TileId;
-use beta1_datachain::{carte, chaine, controle, depot, graphe, index, lieux, meteo, monde, national, paquets, relief};
+use beta1_datachain::{
+    carte, cch, chaine, controle, depot, graphe, index, lieux, meteo, monde, national, paquets, relief,
+};
 use clap::{Args, Parser, Subcommand};
 
 #[derive(Parser)]
@@ -68,6 +71,13 @@ enum Commande {
         #[arg(long)]
         sortie: PathBuf,
         dossiers: Vec<PathBuf>,
+    },
+    /// Graphe routier → structure CCH (`CCH_STRC`, relue par mmap au serveur).
+    Cch {
+        #[arg(long)]
+        graphe: PathBuf,
+        #[arg(long)]
+        sortie: PathBuf,
     },
     /// Départements produits → index national des tiles (en-têtes : drapeaux, bâti, habitants).
     Index {
@@ -224,6 +234,9 @@ fn executer(cli: Cli) -> Res<ExitCode> {
         }
         Commande::Graphe { sortie, dossiers } => {
             println!("empreinte {}", graphe::executer(&dossiers, &sortie)?);
+        }
+        Commande::Cch { graphe, sortie } => {
+            println!("empreinte {}", cch::executer(&graphe, &sortie)?);
         }
         Commande::Index { sortie, dossiers } => {
             println!("empreinte {}", index::executer(&dossiers, &sortie)?);

@@ -58,6 +58,10 @@ case $ETAPE in
     attendue=$(tr -d '[:space:]' < "$ICI/brest-graphe.empreinte")
     echo "graphe : $graphe (attendu : $attendue)"
     test "$graphe" = "$attendue"
+    cch=$("$BIN/chaine" cch --graphe "$D/graphe.bin" --sortie "$D/cch.bin" | awk '$1 == "empreinte" { print $2 }')
+    attendue=$(tr -d '[:space:]' < "$ICI/brest-cch.empreinte")
+    echo "cch : $cch (attendu : $attendue)"
+    test "$cch" = "$attendue"
     index=$("$BIN/chaine" index --sortie "$D/index.bin" "$D/sortie" | awk '$1 == "empreinte" { print $2 }')
     attendue=$(tr -d '[:space:]' < "$ICI/brest-index.empreinte")
     echo "index : $index (attendu : $attendue)"
