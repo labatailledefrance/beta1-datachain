@@ -38,7 +38,8 @@ use crate::orchestre::{self, publication_valide};
 
 /// Version de la production d'un département : à monter quand sa sortie change
 /// sans que l'essai de Brest le voie (outre-mer, montagne…).
-pub const VERSION: u32 = 1;
+/// 2 : cases étrangères, et non de la mer, le long des frontières terrestres.
+pub const VERSION: u32 = 2;
 /// Nom du fichier de clé, dans le dossier du département.
 pub const FICHIER: &str = "CLE";
 

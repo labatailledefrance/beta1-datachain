@@ -9,6 +9,9 @@ yanked = "deny"
 ignore = [
   # chrono non maintenu, sans vulnérabilité connue : dépendance obligatoire de parquet.
   { id = "RUSTSEC-2026-0543", reason = "non maintenu, pas de faille connue ; requis par parquet" },
+  # Toutes les versions retirées sauf 0.2.19 (2026-12-02, moins de deux semaines) ;
+  # seulement via js-sys (cible wasm, jamais compilée) : passer à 0.2.19 après le 2026-12-16.
+  { crate = "pin-project-lite@0.2.18", reason = "versions antérieures retirées, 0.2.19 trop récente ; cible wasm seulement" },
 ]
 
 [licenses]
