@@ -199,10 +199,12 @@ pub fn inventaire(d: &Donnees, cotes: &[Ligne], p: &Params) -> Res<Monde> {
             let (i0, j0) = (((t.x0() - x0) / res).round() as i64, ((t.y0() - y0) / res).round() as i64);
             std::array::from_fn(|c| {
                 let (i, j) = (i0 + (c % 10) as i64, j0 + (c / 10) as i64);
-                i >= 0 && j >= 0 && i < nx as i64 && j < ny as i64 && {
-                    let k = j as usize * nx + i as usize;
-                    !terre[k] && !mer[k]
-                }
+                // Hors de la mer, même si le centre du bloc est en France : les
+                // cases hors commune d'un bloc à cheval sur une frontière terrestre
+                // sont étrangères, pas de la mer (Territoire de Belfort : 30
+                // tiles avaient de la mer le long de la Suisse). Un bloc de terre
+                // n'est « mer » qu'à 300 m du trait de côte.
+                i >= 0 && j >= 0 && i < nx as i64 && j < ny as i64 && !mer[j as usize * nx + i as usize]
             })
         })
         .collect();
