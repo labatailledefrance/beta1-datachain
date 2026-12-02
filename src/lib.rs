@@ -22,6 +22,7 @@ pub mod aec;
 pub mod carte;
 pub mod cch;
 pub mod chaine;
+pub mod communes;
 pub mod controle;
 pub mod depot;
 pub mod emprise;

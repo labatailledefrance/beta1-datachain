@@ -13,7 +13,8 @@ Code porté des prototypes P-07 et P-26 ; lancé par le chart `game` (Job `datac
 | Index national des tiles (`index.bin`) | fait |
 | Pyramide de la carte (`carte/`) | fait |
 | Liste des paquets (`paquets.bin`), masque du monde (`monde.bin`) | fait |
-| Lieux d'intérêt de la carte (`lieux.bin`) : mairies, ports, gares, pistes, enceintes militaires, centrales nucléaires des tiles ; FOB, CTM, poches de survivants écrits à la main | fait (barrages, hôpitaux, raffineries, armement, eau potable à venir) |
+| Lieux d'intérêt de la carte (`lieux.bin`) : mairies, ports, gares, aérodromes, hôpitaux, usines d'eau potable, dépôts d'hydrocarbures des tiles ; FOB, CTM, CNPE, barrages, raffineries, bases et dépôts militaires, usines d'armement, poches de survivants écrits à la main, recalés sur la BD TOPO | fait |
+| Communes du jeu (`communes.bin`) : voisines, mairie, région électrique (Voronoï des CNPE et barrages), zone d'eau potable | fait |
 | Publication adressée par ses entrées (hash du digest de l'image, qui contient le manifeste des sources, et des zones), binaire `datachain`, image signée | fait |
 | Job du chart `game` (PVC `sources` et `tiles`, [H-06](https://github.com/labatailledefrance/documentation/blob/main/OPEN-PROBLEMS.md#h-06--diffusion-des-tiles)) | fait (chart 0.2.0) |
 | CronJob `meteo` (`chaine meteo`, même image) | fait |
@@ -61,6 +62,7 @@ target/release/chaine carte --sortie carte tiles-D029 …                       
 target/release/chaine paquets --sortie paquets.bin D029 …                         # paquets de chaque département (client)
 target/release/chaine monde --source ne_10m_land.shp --sortie monde.bin           # masque des terres (globe du client)
 target/release/chaine lieux --sortie lieux.bin D029 …                             # lieux d'intérêt de la carte (client)
+target/release/chaine communes --sortie communes.bin --national national-z0.bin D029 …  # communes du jeu (serveur, client)
 target/release/chaine meteo --sortie /meteo                                       # prévisions ARPEGE → meteo.bin (CronJob)
 ```
 
@@ -94,6 +96,12 @@ Le relief vient du RGE ALTI 1 m seul, le 5 m en secours ([B-01](https://github.c
 essais/brest.sh preparer /tmp/essai   # ~5 Go téléchargés, 3 min
 essais/brest.sh verifier /tmp/essai   # 12 s, 2,8 Go de mémoire
 ```
+
+### Lieux et communes
+
+`chaine lieux` écrit `lieux.bin` (format `lieux` de [beta1-common](https://github.com/labatailledefrance/beta1-common)) : les lieux des tiles tirés des données (mairies, ports, gares, aérodromes, hôpitaux, usines d'eau potable, dépôts d'hydrocarbures), et la liste écrite à la main [`sources/lieux.csv`](sources/lieux.csv) (FOB, CTM, CNPE, barrages, raffineries, bases et dépôts militaires, usines d'armement, poches de survivants ; coordonnées à vérifier). Un point d'une catégorie qui a son type dans les tiles (CNPE, barrages, militaire) est recalé sur l'emprise de la BD TOPO de ce type la plus proche (2, 3 et 5 km ; les quartiers sont donnés par le centre de leur commune) ; plusieurs points recalés sur une même emprise n'en font qu'un, aux noms joints. Le journal nomme les points non recalés situés dans les départements lus : sur la France entière, chacun est une ligne à corriger. Finistère et Manche : 1 256 lieux (723 mairies, 196 ports, 111 militaires, 67 hôpitaux, 58 usines d'eau…), tous les points des deux départements recalés (Flamanville, base navale de Brest, Île Longue, Cherbourg, Guipavas, BA 928).
+
+`chaine communes` écrit `communes.bin` (format `communes` de beta1-common) depuis les références nationales et les lieux : pour chaque commune, ses **voisines** (polygones qui partagent au moins deux sommets : la BD TOPO est topologiquement propre), sa **mairie** (zone « Mairie » des tiles, rattachée à la commune de sa case), sa **région électrique** (la CNPE ou le barrage le plus proche de la mairie, sinon du centre de la commune) et son **usine d'eau potable** (même règle), en métropole seulement (l'outre-mer a l'électricité et l'eau d'office). Finistère et Manche : 854 communes (avec les voisines limitrophes), 722 mairies, 2 250 paires de voisines ; sans voisine : Batz, Sein, Molène, Ouessant.
 
 ## Publication complète : `datachain`
 

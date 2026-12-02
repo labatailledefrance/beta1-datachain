@@ -608,6 +608,9 @@ pub fn lire(chemin: &Path) -> Res<Donnees> {
             "Centrale électrique" => Some(1),
             "Usine" if top.contains("Retraitement") => Some(2),
             "Enceinte militaire" => Some(9),
+            "Hôpital" => Some(12),
+            "Usine de production d'eau potable" => Some(13),
+            "Divers industriel" if det == "Dépôt d'hydrocarbures" => Some(14),
             _ => None,
         };
         if let Some(ty) = ty {

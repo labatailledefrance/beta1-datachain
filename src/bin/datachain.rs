@@ -312,7 +312,16 @@ fn executer(cli: &Cli) -> Res<()> {
     let terres = plan.terres.as_ref().ctx("terres de Natural Earth absentes du manifeste")?;
     let empreinte_monde = beta1_datachain::monde::executer(terres, &travail.join("monde.bin"))?;
     let empreinte_lieux = beta1_datachain::lieux::executer(&dossiers, &travail.join("lieux.bin"))?;
-    journal(&format!("paquets {empreinte_paquets}, monde {empreinte_monde}, lieux {empreinte_lieux}"));
+    let mut nationaux: Vec<PathBuf> = fs::read_dir(travail.join("national"))
+        .ctx("national")?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "bin"))
+        .collect();
+    nationaux.sort();
+    let empreinte_communes = beta1_datachain::communes::executer(&nationaux, &dossiers, &travail.join("communes.bin"))?;
+    journal(&format!(
+        "paquets {empreinte_paquets}, monde {empreinte_monde}, lieux {empreinte_lieux}, communes {empreinte_communes}"
+    ));
 
     // 10. Manifeste de la publication, marqueur, renommage.
     let mut m = format!("publication {}\nversion {}\n", cli.publication, env!("CARGO_PKG_VERSION"));
@@ -326,6 +335,7 @@ fn executer(cli: &Cli) -> Res<()> {
     m.push_str(&format!("paquets {empreinte_paquets}\n"));
     m.push_str(&format!("monde {empreinte_monde}\n"));
     m.push_str(&format!("lieux {empreinte_lieux}\n"));
+    m.push_str(&format!("communes {empreinte_communes}\n"));
     fs::write(travail.join("MANIFESTE"), m).ctx("MANIFESTE")?;
     fs::write(travail.join(reutilisation::FICHIER), format!("{cle_ensemble}\n")).ctx("CLE")?;
     fs::write(travail.join("COMPLET"), "").ctx("COMPLET")?;
