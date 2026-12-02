@@ -13,6 +13,7 @@
 //! chaine paquets --sortie paquets.bin DOSSIER…
 //! chaine monde --source ne_10m_land.shp --sortie monde.bin
 //! chaine lieux --sortie lieux.bin DOSSIER…
+//! chaine communes --sortie communes.bin --national z0.bin … DOSSIER…
 //! chaine verifier-relief PAQUET…
 //! ```
 
@@ -22,7 +23,7 @@ use std::process::ExitCode;
 use beta1_datachain::erreur::{Contexte, Res};
 use beta1_datachain::geo::TileId;
 use beta1_datachain::{
-    carte, cch, chaine, controle, depot, graphe, index, lieux, meteo, monde, national, paquets, relief,
+    carte, cch, chaine, communes, controle, depot, graphe, index, lieux, meteo, monde, national, paquets, relief,
 };
 use clap::{Args, Parser, Subcommand};
 
@@ -101,6 +102,16 @@ enum Commande {
     Lieux {
         #[arg(long)]
         sortie: PathBuf,
+        dossiers: Vec<PathBuf>,
+    },
+    /// Références nationales et départements produits → communes du jeu
+    /// (voisines, mairies, régions électriques, zones d'eau).
+    Communes {
+        #[arg(long)]
+        sortie: PathBuf,
+        /// Références nationales `z<zone>.bin` (une par zone).
+        #[arg(long, required = true)]
+        national: Vec<PathBuf>,
         dossiers: Vec<PathBuf>,
     },
     /// Terres de Natural Earth (shapefile) → masque du monde (globe du client).
@@ -249,6 +260,9 @@ fn executer(cli: Cli) -> Res<ExitCode> {
         }
         Commande::Lieux { sortie, dossiers } => {
             println!("empreinte {}", lieux::executer(&dossiers, &sortie)?);
+        }
+        Commande::Communes { sortie, national, dossiers } => {
+            println!("empreinte {}", communes::executer(&national, &dossiers, &sortie)?);
         }
         Commande::Monde { source, sortie } => {
             println!("empreinte {}", monde::executer(&source, &sortie)?);

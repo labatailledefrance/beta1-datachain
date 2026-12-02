@@ -1,6 +1,187 @@
 categorie,zone,lat,lon,nom
+# Lieux écrits à la main (fiches de documentation/game-elements/locations).
+# Zones : 0 Lambert-93, 1 Antilles, 2 Guyane, 3 La Réunion, 4 Mayotte.
+# CNPE, barrages et militaire sont recalés par la chaîne sur l'emprise de la
+# BD TOPO la plus proche (2, 3 et 5 km) ; les quartiers sont donnés par le
+# centre de leur commune. Coordonnées à vérifier.
 fob,0,48.4563,-5.0960,FOB Ouessant
 ctm,0,46.7181,1.2440,CTM de Rosnay
 survivants,0,48.6360,-1.5114,Mont-Saint-Michel
 survivants,0,47.6162,1.5170,Château de Chambord
 survivants,0,43.2063,2.3637,Cité de Carcassonne
+cnpe,0,47.5103,2.8750,CNPE de Belleville
+cnpe,0,45.2558,-0.6933,CNPE du Blayais
+cnpe,0,45.7983,5.2706,CNPE du Bugey
+cnpe,0,49.4158,6.2181,CNPE de Cattenom
+cnpe,0,47.2306,0.1703,CNPE de Chinon
+cnpe,0,50.0903,4.7894,CNPE de Chooz
+cnpe,0,46.4567,0.6528,CNPE de Civaux
+cnpe,0,44.6331,4.7567,CNPE de Cruas
+cnpe,0,47.7331,2.5167,CNPE de Dampierre
+cnpe,0,49.5364,-1.8817,CNPE de Flamanville
+cnpe,0,44.1067,0.8453,CNPE de Golfech
+cnpe,0,51.0153,2.1361,CNPE de Gravelines
+cnpe,0,48.5153,3.5178,CNPE de Nogent
+cnpe,0,49.8581,0.6356,CNPE de Paluel
+cnpe,0,49.9767,1.2119,CNPE de Penly
+cnpe,0,45.4044,4.7550,CNPE de Saint-Alban
+cnpe,0,47.7200,1.5778,CNPE de Saint-Laurent
+cnpe,0,44.3297,4.7322,CNPE du Tricastin
+barrages,0,44.4717,6.2689,Barrage de Serre-Ponçon
+barrages,0,43.7372,6.1486,Barrage de Sainte-Croix
+barrages,0,46.3972,5.6633,Barrage de Vouglans
+barrages,0,45.4097,2.4964,Barrage de Bort-les-Orgues
+barrages,0,45.2333,6.9333,Barrage du Mont-Cenis
+barrages,0,44.8317,2.7433,Barrage de Sarrans
+barrages,0,44.9603,5.6878,Barrage de Monteynard
+barrages,0,44.9370,3.0700,Barrage de Grandval
+barrages,0,45.4986,6.9450,Barrage de Tignes
+barrages,0,45.2392,2.2275,Barrage de l'Aigle
+raffineries,0,49.4830,0.2370,Raffinerie de Normandie
+raffineries,0,49.4830,0.5670,Raffinerie de Port-Jérôme
+raffineries,0,47.3100,-2.0700,Raffinerie de Donges
+raffineries,0,43.3890,4.9960,Raffinerie de Lavéra
+raffineries,0,43.4300,4.8800,Raffinerie de Fos-sur-Mer
+raffineries,0,45.6700,4.8550,Raffinerie de Feyzin
+raffineries,1,14.6050,-61.0350,Raffinerie des Antilles
+militaire,0,48.3820,-4.4950,Base navale de Brest
+militaire,0,48.3080,-4.5100,Île Longue
+militaire,0,49.6480,-1.6400,Base navale de Cherbourg
+militaire,0,43.1150,5.9150,Base navale de Toulon
+militaire,1,14.6000,-61.0700,Base navale de Fort-de-France
+militaire,2,4.8550,-52.2750,Base navale de Dégrad des Cannes
+militaire,3,-20.9300,55.2950,Base navale de Port-des-Galets
+militaire,0,48.3930,4.5270,Dépôt de munitions de Brienne-le-Château
+militaire,0,49.1300,5.4500,Dépôt de munitions du Rozelier
+militaire,0,48.8300,7.6700,Dépôt de munitions du camp de Neubourg
+militaire,0,47.0400,2.5800,Dépôt de munitions de Savigny-en-Septaine
+militaire,0,44.5300,-1.1300,Dépôt de munitions de Cazaux
+militaire,0,43.3550,-0.2200,Dépôt de munitions de Sedzère
+militaire,0,48.4400,-4.4000,Dépôt de munitions de Guipavas
+militaire,0,47.9400,-2.1500,Camp de Coëtquidan
+militaire,0,43.1900,6.0000,Dépôt de munitions de Tourris
+militaire,0,41.9250,9.4000,Dépôt de munitions de Solenzara
+militaire,0,43.5600,5.0300,Dépôt de munitions de Miramas
+militaire,0,43.6500,6.4500,Camp de Canjuers, 3e RAMa
+militaire,0,43.7300,4.7100,Dépôt de munitions de Fontvieille
+militaire,3,-21.2000,55.5700,Dépôt de munitions de la Plaine des Cafres
+militaire,2,4.7300,-52.3300,Dépôt de munitions de la Montagne des Serpents
+militaire,1,14.6000,-61.0500,Dépôt de munitions de la Pointe des Sables
+militaire,0,49.2530,2.5190,BA 110 Creil
+militaire,0,49.0250,2.2200,BA 921 Taverny
+militaire,0,48.3800,-4.3100,BA 928 Brest-Loperhet
+militaire,0,45.8600,4.7800,BA 942 Lyon-Mont Verdun
+militaire,0,45.9300,-0.9700,BA 721 Rochefort
+militaire,0,45.1700,5.7200,BA 749 Grenoble
+militaire,0,48.7350,7.0530,1er RI
+militaire,0,48.8040,2.1200,24e RI
+militaire,0,47.6380,6.8630,35e RI
+militaire,0,45.7770,3.0870,92e RI, 13e BSMAT
+militaire,0,45.1590,1.5330,126e RI
+militaire,0,49.1290,4.5340,132e RIC, 40e RA, camp de Suippes
+militaire,0,48.0790,7.3580,152e RI
+militaire,0,48.1720,6.4500,1er RTir
+militaire,0,49.0520,7.4290,16e BCP
+militaire,0,43.1160,1.6110,1er RCP
+militaire,0,45.0920,5.6830,7e BCA, 93e RAM
+militaire,0,45.5700,5.9800,13e BCA
+militaire,0,45.9000,6.1000,27e BCA
+militaire,0,45.6490,0.1560,1er RIMa, 515e RT
+militaire,0,48.0200,0.3300,2e RIMa
+militaire,0,47.6580,-2.7600,3e RIMa
+militaire,2,4.9370,-52.3260,9e RIMa
+militaire,0,43.4330,6.7370,21e RIMa
+militaire,1,14.6160,-61.0590,33e RIMa (Fort-de-France)
+militaire,1,16.2670,-61.5850,33e RIMa (Baie-Mahault)
+militaire,0,46.5800,0.3400,RICM
+militaire,0,47.9150,7.3600,RMT
+militaire,0,43.4930,-1.4750,1er RPIMa
+militaire,3,-21.3390,55.4780,2e RPIMa
+militaire,0,43.2130,2.3490,3e RPIMa
+militaire,0,43.6060,2.2400,8e RPIMa
+militaire,0,48.2600,-1.4000,11e RAMa
+militaire,0,43.2930,5.5700,1er RE
+militaire,0,43.8370,4.3600,2e REI, 503e RT, 4e RMAT
+militaire,2,5.1600,-52.6500,3e REI
+militaire,0,43.3180,1.9540,4e RE
+militaire,4,-12.7880,45.2700,5e RE
+militaire,0,44.0100,3.1600,13e DBLE
+militaire,0,42.5670,8.7570,2e REP
+militaire,0,43.2450,5.5100,1er REC
+militaire,0,44.1100,4.6600,1er REG
+militaire,0,44.0300,5.5000,2e REG
+militaire,0,49.1700,5.3600,1er RCh
+militaire,0,44.9330,4.8920,1er RS
+militaire,0,47.1820,0.0520,2e RD
+militaire,0,48.8150,7.7900,2e RH, 28e RAG, 54e RT
+militaire,0,49.1190,6.1760,3e RH
+militaire,0,44.5590,6.0790,4e RCh
+militaire,0,48.6650,4.2130,5e RD, camp de Mailly
+militaire,0,47.8630,1.9000,12e RC
+militaire,0,49.1320,4.3650,501e RCC, 8e RMAT, camp de Mourmelon
+militaire,0,43.2330,0.0780,1er RHP, 35e RAP
+militaire,0,44.8400,-0.7800,13e RDP
+militaire,0,47.5650,6.9300,1er RA
+militaire,0,43.1200,6.1300,54e RA
+militaire,0,48.1110,5.1390,61e RA
+militaire,0,45.8600,5.1500,68e RAA, régiment médical
+militaire,0,49.7620,4.7260,3e RG
+militaire,0,47.4730,-0.5540,6e RG
+militaire,0,47.1500,6.3300,13e RG
+militaire,0,47.2380,6.0240,19e RG, 6e RMAT
+militaire,0,43.5150,4.9890,25e RGA
+militaire,0,44.0400,1.1070,31e RG
+militaire,0,44.0180,1.3550,17e RGP, 9e RSAM
+militaire,0,48.8710,2.2290,8e RT
+militaire,0,45.5440,3.2490,28e RT
+militaire,0,49.3580,6.1680,40e RT
+militaire,0,50.3700,3.0800,41e RT
+militaire,0,47.9030,1.9090,43e RT
+militaire,0,48.5390,7.4560,44e RT
+militaire,0,44.2030,0.6160,48e RT
+militaire,0,48.5900,6.4960,53e RT
+militaire,0,48.0650,-1.7200,Régiment de cyberdéfense
+militaire,0,48.7670,7.2600,1er RHC
+militaire,0,49.2100,5.6400,3e RHC
+militaire,0,43.3800,-0.4200,4e RHFS, 5e RHC
+militaire,0,48.6400,2.2700,121e RT
+militaire,0,47.1930,5.3880,511e RT
+militaire,0,48.6750,5.8910,516e RT
+militaire,0,43.1250,5.9300,519e RT
+militaire,0,43.5370,1.3450,1er RTP, BA 101 Toulouse
+militaire,0,43.6040,1.4440,14e RILP
+militaire,0,48.0250,-1.7460,2e RMAT
+militaire,0,43.4610,1.3270,3e RMAT
+militaire,0,45.7640,4.8360,7e RMAT
+militaire,0,46.8830,1.8600,12e BSMAT
+militaire,0,47.0490,0.5460,14e BSMAT
+armement,0,46.0500,4.0750,KNDS France Roanne
+armement,0,47.0570,2.3150,KNDS France La Chapelle-Saint-Ursin
+armement,0,43.2300,0.0700,KNDS France Tarbes
+armement,0,45.2700,1.7700,KNDS France Tulle
+armement,0,45.4750,4.5150,KNDS France Saint-Chamond
+armement,0,44.0000,4.8700,Eurenco Sorgues
+armement,0,44.8600,0.5000,Eurenco Bergerac
+armement,0,47.3870,1.9250,MBDA Selles-Saint-Denis
+armement,0,47.0800,2.4000,MBDA Bourges
+armement,0,49.6450,-1.6300,Naval Group Cherbourg
+armement,0,47.2000,-1.6900,Naval Group Indret
+armement,0,47.7380,-3.3750,Naval Group Lorient
+armement,0,45.6800,0.2300,Naval Group Ruelle
+armement,0,43.2280,6.5850,Naval Group Gassin
+armement,0,48.5650,2.3000,Arquus Marolles-en-Hurepoix
+armement,0,47.0300,3.1000,Arquus Garchizy
+armement,0,47.0200,3.0800,Arquus Fourchambault
+armement,0,45.8350,1.2600,Arquus Limoges
+armement,0,47.2750,-2.2100,Arquus Saint-Nazaire
+armement,0,48.6000,2.4200,Arquus Lisses
+armement,0,45.8350,4.0150,Arquus Saint-Germain-Laval
+armement,0,44.8350,-0.7000,Dassault Aviation Mérignac
+armement,0,49.0400,2.0500,Dassault Aviation Cergy
+armement,0,44.8450,-0.7800,Dassault Aviation Martignas-sur-Jalle
+armement,0,43.4800,-1.5100,Dassault Aviation Anglet
+armement,0,50.5500,3.0300,Dassault Aviation Seclin
+armement,0,46.5800,0.3400,Dassault Aviation Poitiers
+armement,0,45.9400,6.1400,Dassault Aviation Argonay
+armement,0,43.4380,5.2150,Airbus Helicopters Marignane
+armement,0,48.9550,2.4200,Airbus Helicopters Dugny
