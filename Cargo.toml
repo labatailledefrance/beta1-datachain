@@ -8,7 +8,7 @@ description = "La Bataille de France, beta 1 : sources et chaîne de production 
 repository = "https://github.com/labatailledefrance/beta1-datachain"
 publish = false
 
-# Versions exactes, publiées depuis au moins deux semaines.
+# Versions exactes, à leur dernière version publiée.
 [dependencies]
 # Format des tiles, partagé avec le serveur et le client (même tag partout).
 beta1-common = { version = "=0.35.0", git = "https://github.com/labatailledefrance/beta1-common", tag = "v0.35.0" }
