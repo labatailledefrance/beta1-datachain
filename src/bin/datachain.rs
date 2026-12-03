@@ -2,8 +2,12 @@
 //! chart `game`, H-06). Voir `beta1_datachain::orchestre` pour les volumes.
 //!
 //! ```text
-//! datachain --sources /donnees/sources --tiles /donnees/tiles --publication <id> [--zones D029,D974]
+//! datachain --sources /donnees/sources --tiles /donnees/tiles --publication <id> [--zones D029,D974] [--sans-marees]
 //! ```
+//!
+//! Les fichiers de FES2022 (marées) sont fournis à la main dans les sources
+//! (compte AVISO+, voir le README) ; sans eux, `--sans-marees` publie sans
+//! `marees.bin` : la mer reste à son niveau moyen.
 //!
 //! Idempotent : si `<tiles>/<id>/COMPLET` existe, sort aussitôt ; sinon reprend
 //! où il s'était arrêté. Codes de sortie : 0 publication complète, 1 échec.
@@ -50,6 +54,9 @@ struct Cli {
     /// Ne rien télécharger : les sources doivent déjà être là.
     #[arg(long)]
     sans_telechargement: bool,
+    /// Publier sans marées (sans les fichiers de FES2022, fournis à la main).
+    #[arg(long)]
+    sans_marees: bool,
     /// Publications complètes gardées en plus de la courante (les plus
     /// récentes) ; les autres sont supprimées une fois celle-ci complète.
     #[arg(long, default_value_t = 1)]
@@ -100,11 +107,13 @@ fn executer(cli: &Cli) -> Res<()> {
         fs::create_dir_all(travail.join(d)).ctx(travail.display())?;
     }
 
-    // 1. Sources choisies : départements demandés et sources nationales.
+    // 1. Sources choisies : départements demandés et sources nationales (FES2022
+    // sauf --sans-marees).
     let toutes = manifeste::lire(MANIFESTE).map_err(|e| Erreur(e.to_string()))?;
     let choisies: Vec<Source> = toutes
         .into_iter()
         .filter(|s| s.zone == "FRANCE" || cli.zones.is_empty() || cli.zones.contains(&s.zone))
+        .filter(|s| !(cli.sans_marees && s.ressource == "FES"))
         .collect();
     if let Some(z) = cli.zones.iter().find(|z| !choisies.iter().any(|s| &s.zone == *z)) {
         return Err(format!("{z} absent du manifeste").into());
@@ -112,8 +121,14 @@ fn executer(cli: &Cli) -> Res<()> {
     let octets: u64 = choisies.iter().map(|s| s.octets).sum();
     journal(&format!("{} fichiers de sources, {:.1} Go", choisies.len(), octets as f64 / 1e9));
     if cli.sans_telechargement {
-        if let Some(s) = choisies.iter().find(|s| !s.chemin(&cli.sources).exists()) {
-            return Err(format!("source absente : {}", s.chemin(&cli.sources).display()).into());
+        for s in &choisies {
+            let c = s.chemin(&cli.sources);
+            if !c.exists() {
+                return Err(format!("source absente : {}", c.display()).into());
+            }
+            if s.a_la_main() {
+                telechargement::verifier(s, &c).map_err(|e| format!("{} : {e}", c.display()))?;
+            }
         }
     } else {
         let b = telechargement::telecharger(&choisies, &Options::nouvelles(cli.sources.clone()));
@@ -323,6 +338,26 @@ fn executer(cli: &Cli) -> Res<()> {
         "paquets {empreinte_paquets}, monde {empreinte_monde}, lieux {empreinte_lieux}, communes {empreinte_communes}"
     ));
 
+    // 9 bis. Marées des tiles côtières de l'index (FES2022), sauf --sans-marees.
+    let empreinte_marees = if plan.fes.is_empty() {
+        if !cli.sans_marees {
+            return Err("FES2022 absent du manifeste (--sans-marees pour publier sans marées)".into());
+        }
+        None
+    } else {
+        let sortie = travail.join("marees.bin");
+        if !sortie.exists() {
+            let mut a = vec!["marees".into(), "--index".into(), arg(&index), "--sortie".into(), arg(&sortie)];
+            a.push("--fes".into());
+            a.extend(plan.fes.iter().map(|f| arg(f)));
+            let t = Instant::now();
+            executer_commande(&chaine, &a, &journaux.join("marees.log"), cli.processus * cli.threads)?;
+            journal(&format!("marées : {:.0} s", t.elapsed().as_secs_f64()));
+        }
+        let b = fs::read(&sortie).ctx(sortie.display())?;
+        Some(blake3::hash(&b).to_hex()[..16].to_string())
+    };
+
     // 10. Manifeste de la publication, marqueur, renommage.
     let mut m = format!("publication {}\nversion {}\n", cli.publication, env!("CARGO_PKG_VERSION"));
     for (d, e) in &empreintes {
@@ -336,6 +371,9 @@ fn executer(cli: &Cli) -> Res<()> {
     m.push_str(&format!("monde {empreinte_monde}\n"));
     m.push_str(&format!("lieux {empreinte_lieux}\n"));
     m.push_str(&format!("communes {empreinte_communes}\n"));
+    if let Some(e) = &empreinte_marees {
+        m.push_str(&format!("marees {e}\n"));
+    }
     fs::write(travail.join("MANIFESTE"), m).ctx("MANIFESTE")?;
     fs::write(travail.join(reutilisation::FICHIER), format!("{cle_ensemble}\n")).ctx("CLE")?;
     fs::write(travail.join("COMPLET"), "").ctx("COMPLET")?;

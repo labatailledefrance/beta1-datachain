@@ -32,6 +32,7 @@ pub mod graphe;
 pub mod grib;
 pub mod index;
 pub mod lieux;
+pub mod marees;
 pub mod mesure;
 pub mod meteo;
 pub mod monde;

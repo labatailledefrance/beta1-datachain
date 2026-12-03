@@ -9,9 +9,10 @@
 //!   derives/gpkg/z<zone>/D029.gpkg
 //!   derives/relief/z<zone>_1m_D029.rel, z<zone>_5m_D029.rel
 //!   derives/insee/carreaux_1km_<mart|reun>.csv
+//!   FES2022B_OCEAN_TIDE_EXTRAPOLATED/<onde>_fes2022.nc.xz   fournis à la main (marées)
 //! tiles/                         PVC « tiles »
 //!   <publication>.partiel/       en cours : national/, departements/, journaux/
-//!   <publication>/               terminée : departements/D029/…, graphe.bin, cch.bin, index.bin, carte/, paquets.bin, monde.bin, MANIFESTE, COMPLET
+//!   <publication>/               terminée : departements/D029/…, graphe.bin, cch.bin, index.bin, carte/, paquets.bin, monde.bin, lieux.bin, communes.bin, marees.bin, MANIFESTE, COMPLET
 //! ```
 //!
 //! Chaque résultat est écrit à part puis renommé : un résultat présent est
@@ -67,6 +68,8 @@ pub struct Plan {
     pub insee1k_zip: Option<PathBuf>,
     /// Terres du monde (Natural Earth, shapefile).
     pub terres: Option<PathBuf>,
+    /// Fichiers des constantes de marée (FES2022), ceux du manifeste seulement.
+    pub fes: Vec<PathBuf>,
 }
 
 /// Plan d'une publication à partir des sources du manifeste choisies.
@@ -84,6 +87,7 @@ pub fn planifier(sources: &[Source], racine: &Path) -> Result<Plan, String> {
         match s0.ressource.as_str() {
             "INSEE" if ed.contains("200M") => plan.insee200 = fichiers.first().cloned(),
             "INSEE" if ed.contains("1KM") => plan.insee1k_zip = fichiers.first().cloned(),
+            "FES" => plan.fes.extend(fichiers),
             "NATURALEARTH" => {
                 plan.terres = fichiers.iter().find(|f| f.extension().is_some_and(|e| e == "shp")).cloned()
             }

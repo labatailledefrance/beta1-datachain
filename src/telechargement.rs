@@ -5,6 +5,10 @@
 //! son nom définitif est toujours un fichier vérifié. Comme un `docker pull` :
 //! couche reçue, digest contrôlé, puis seulement rendue visible.
 //!
+//! Une source fournie à la main (FES2022) n'est jamais téléchargée : présente,
+//! elle est vérifiée à chaque passage, puisque personne ne l'a vérifiée en la
+//! déposant ; absente, c'est un échec qui dit où la prendre.
+//!
 //! Deux connexions au plus par défaut : l'IGN ralentit (502, 504) au-delà.
 
 use std::fs::{self, File, OpenOptions};
@@ -116,6 +120,13 @@ enum Etat {
 
 fn un_fichier(agent: &Agent, s: &Source, o: &Options, compteur: &AtomicU64) -> Result<Etat, String> {
     let but = s.chemin(&o.racine);
+    if s.a_la_main() {
+        // Déposée par l'opérateur, donc vérifiée à chaque fois.
+        if !but.exists() {
+            return Err(format!("source à fournir à la main depuis {} (README)", s.url));
+        }
+        return verifier(s, &but).map(|()| Etat::Present);
+    }
     if but.exists() {
         return Ok(Etat::Present);
     }

@@ -8,6 +8,10 @@
 //!
 //! Tout ce qui sert à construire un chemin local (édition, nom du fichier) est
 //! limité à `[A-Za-z0-9._-]`, et les URL aux seuls hôtes connus, en HTTPS.
+//!
+//! Une source derrière un compte (FES2022, sur le SFTP d'AVISO+) est **fournie
+//! à la main** : son URL `sftp://` dit où la prendre, la chaîne ne la télécharge
+//! jamais mais vérifie sa taille et son SHA-256, obligatoire, à chaque lecture.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -19,12 +23,15 @@ pub const EN_TETE: &str = "zone,ressource,edition,url,octets,md5,sha256";
 /// de Natural Earth sur GitHub (fichier à une étiquette de version, SHA-256 au manifeste).
 pub const HOTES: [&str; 4] = ["data.geopf.fr", "static.data.gouv.fr", "www.insee.fr", "raw.githubusercontent.com"];
 
+/// Hôtes des sources fournies à la main (`sftp://`) : AVISO+ (FES2022).
+pub const HOTES_A_LA_MAIN: [&str; 1] = ["ftp-access.aviso.altimetry.fr:2221"];
+
 /// Une ligne du manifeste : un fichier à télécharger.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Source {
     /// Département (`D029`, `D02A`, `D974`…) ou `FRANCE` pour une source nationale.
     pub zone: String,
-    /// Famille : `BDTOPO`, `RGEALTI`, `INSEE`, `NATURALEARTH`.
+    /// Famille : `BDTOPO`, `RGEALTI`, `INSEE`, `NATURALEARTH`, `FES`.
     pub ressource: String,
     /// Édition : dossier local du fichier.
     pub edition: String,
@@ -40,6 +47,11 @@ impl Source {
     /// Nom du fichier : dernier segment de l'URL (validé à la lecture).
     pub fn nom(&self) -> &str {
         self.url.rsplit('/').next().unwrap_or_default()
+    }
+
+    /// Source fournie à la main (jamais téléchargée par la chaîne).
+    pub fn a_la_main(&self) -> bool {
+        self.url.starts_with("sftp://")
     }
 
     /// Chemin local : `<racine>/<edition>/<nom>`.
@@ -132,9 +144,12 @@ pub fn valider(s: &Source) -> Result<(), String> {
         return Err(format!("ressource invalide : {}", s.ressource));
     }
     segment(&s.edition).map_err(|e| format!("édition {e}"))?;
-    let reste = s.url.strip_prefix("https://").ok_or_else(|| format!("URL sans HTTPS : {}", s.url))?;
+    let (reste, hotes) = match s.url.strip_prefix("sftp://") {
+        Some(r) => (r, &HOTES_A_LA_MAIN[..]),
+        None => (s.url.strip_prefix("https://").ok_or_else(|| format!("URL sans HTTPS : {}", s.url))?, &HOTES[..]),
+    };
     let hote = reste.split('/').next().unwrap_or_default();
-    if !HOTES.contains(&hote) {
+    if !hotes.contains(&hote) {
         return Err(format!("hôte non autorisé : {hote}"));
     }
     if s.url.contains(['?', '#', '%', '\\']) || s.url.contains("/../") || s.url.contains("/./") {
@@ -148,6 +163,9 @@ pub fn valider(s: &Source) -> Result<(), String> {
     hexa(&s.sha256, 64).map_err(|e| format!("sha256 {e}"))?;
     if s.md5.is_empty() && s.sha256.is_empty() {
         return Err("ni md5 ni sha256 : fichier invérifiable".into());
+    }
+    if s.a_la_main() && s.sha256.is_empty() {
+        return Err("source fournie à la main sans sha256".into());
     }
     Ok(())
 }
@@ -175,6 +193,8 @@ mod tests {
 
     const BDTOPO: &str = "D029,BDTOPO,BDTOPO_3-5_TOUSTHEMES_GPKG_LAMB93_D029_2026-09-15,https://data.geopf.fr/telechargement/download/BDTOPO/BDTOPO_3-5_TOUSTHEMES_GPKG_LAMB93_D029_2026-09-15/BDTOPO_3-5_TOUSTHEMES_GPKG_LAMB93_D029_2026-09-15.7z,505679294,30158abb6bc3dd9dc29c7b8136a49082,";
 
+    const FES: &str = "FRANCE,FES,FES2022B_OCEAN_TIDE_EXTRAPOLATED,sftp://ftp-access.aviso.altimetry.fr:2221/auxiliary/tide_model/fes2022b/ocean_tide_extrapolated/m2_fes2022.nc.xz,163489712,,0000000000000000000000000000000000000000000000000000000000000000";
+
     fn avec(ligne: &str) -> Result<Vec<Source>, Erreur> {
         lire(&format!("{EN_TETE}\n{ligne}\n"))
     }
@@ -190,6 +210,10 @@ mod tests {
             Path::new("/r/BDTOPO_3-5_TOUSTHEMES_GPKG_LAMB93_D029_2026-09-15")
                 .join("BDTOPO_3-5_TOUSTHEMES_GPKG_LAMB93_D029_2026-09-15.7z")
         );
+        assert!(!s[0].a_la_main());
+        let f = avec(FES).unwrap();
+        assert!(f[0].a_la_main());
+        assert_eq!(f[0].chemin(Path::new("/r")), Path::new("/r/FES2022B_OCEAN_TIDE_EXTRAPOLATED/m2_fes2022.nc.xz"));
     }
 
     #[test]
@@ -204,6 +228,10 @@ mod tests {
             BDTOPO.replace("30158abb6bc3dd9dc29c7b8136a49082", ""),
             BDTOPO.replace("30158abb6bc3dd9dc29c7b8136a49082", "30158ABB6BC3DD9DC29C7B8136A49082"),
             format!("{BDTOPO},en trop"),
+            // Fournie à la main : hôte connu, SHA-256 obligatoire ; pas de SFTP vers l'IGN.
+            FES.replace("ftp-access.aviso.altimetry.fr:2221", "ftp-access.aviso.altimetry.fr"),
+            FES.replace("0000000000000000000000000000000000000000000000000000000000000000", ""),
+            BDTOPO.replace("https://data.geopf.fr", "sftp://data.geopf.fr"),
         ];
         for c in cas {
             assert!(avec(&c).is_err(), "accepté à tort : {c}");
