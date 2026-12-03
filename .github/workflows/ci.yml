@@ -10,7 +10,7 @@ permissions: {}
 
 jobs:
   rust:
-    uses: labatailledefrance/.github/.github/workflows/rust.yml@2a2b9d8e0fd4a253d281d83127b4f4f67c20880d # v2.0.0
+    uses: labatailledefrance/.github/.github/workflows/rust.yml@37771a0a57ec1b31c7d138831708fd0bae5b954a # v2.4.0
     permissions:
       contents: read
   # Jeu d'essai de Brest : vraies sources du Finistère, 25 tiles, empreinte
@@ -61,19 +61,19 @@ jobs:
       - name: Production et comparaison de l'empreinte
         run: essais/brest.sh verifier "$ESSAI"
   securite:
-    uses: labatailledefrance/.github/.github/workflows/securite.yml@2a2b9d8e0fd4a253d281d83127b4f4f67c20880d # v2.0.0
+    uses: labatailledefrance/.github/.github/workflows/securite.yml@37771a0a57ec1b31c7d138831708fd0bae5b954a # v2.4.0
     permissions:
       contents: read
   codeql:
     if: github.event.repository.visibility == 'public'
-    uses: labatailledefrance/.github/.github/workflows/codeql.yml@2a2b9d8e0fd4a253d281d83127b4f4f67c20880d # v2.0.0
+    uses: labatailledefrance/.github/.github/workflows/codeql.yml@37771a0a57ec1b31c7d138831708fd0bae5b954a # v2.4.0
     permissions:
       contents: read
       actions: read
       security-events: write
   dco:
     if: github.event_name == 'pull_request'
-    uses: labatailledefrance/.github/.github/workflows/dco.yml@2a2b9d8e0fd4a253d281d83127b4f4f67c20880d # v2.0.0
+    uses: labatailledefrance/.github/.github/workflows/dco.yml@37771a0a57ec1b31c7d138831708fd0bae5b954a # v2.4.0
     permissions:
       contents: read
   # Image : seulement après fusion ou sur un tag (les PR de forks n'ont pas les
@@ -81,7 +81,7 @@ jobs:
   image:
     if: github.event_name == 'push'
     needs: [rust, securite, essai-brest]
-    uses: labatailledefrance/.github/.github/workflows/image.yml@2a2b9d8e0fd4a253d281d83127b4f4f67c20880d # v2.0.0
+    uses: labatailledefrance/.github/.github/workflows/image.yml@37771a0a57ec1b31c7d138831708fd0bae5b954a # v2.4.0
     with:
       name: beta1-datachain
     secrets:
