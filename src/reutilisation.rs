@@ -73,9 +73,10 @@ pub fn cle(dept: &str, zone: u8, sources: &[Source], relief: &Path, national: &P
         .filter(|s| match s.ressource.as_str() {
             "BDTOPO" => s.zone == dept,
             "RGEALTI" => orchestre::zone(&s.edition) == Some(zone),
-            // Le masque du monde ne sert pas aux départements : l'ajouter au
-            // manifeste ne doit pas les faire recalculer (8 h pour la France).
-            "NATURALEARTH" => false,
+            // Le masque du monde et les constantes de marée (FES2022) ne servent
+            // pas aux départements : les ajouter au manifeste ne doit pas les faire
+            // recalculer (8 h pour la France).
+            "NATURALEARTH" | "FES" => false,
             _ => true,
         })
         .map(identite)
@@ -265,10 +266,12 @@ mod tests {
         t[3].md5 = "1".repeat(32);
         fs::write(relief.join("z3_5m_D974.rel"), "").unwrap();
         assert_eq!(c, cle("D029", 0, &t, &relief, &national).unwrap());
-        // … et du masque du monde, qui ne sert pas aux départements…
+        // … du masque du monde ni des marées, qui ne servent pas aux départements…
         let mut t = s.clone();
         t.push(source("FRANCE", "NATURALEARTH", "NATURALEARTH_5-1-2_10M_LAND"));
         assert_eq!(c, cle("D029", 0, &t, &relief, &national).unwrap(), "Natural Earth");
+        t.push(source("FRANCE", "FES", "FES2022B_OCEAN_TIDE_EXTRAPOLATED"));
+        assert_eq!(c, cle("D029", 0, &t, &relief, &national).unwrap(), "FES2022");
         // … mais pas du relief de sa zone, de l'INSEE, du national ni de ses sources.
         for k in [0, 2, 4] {
             let mut t = s.clone();
