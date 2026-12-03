@@ -31,10 +31,11 @@
 //!
 //! Comparées aux prédictions du SHOM (Ouessant, Le Conquet, Roscoff, Cherbourg,
 //! Granville), les pleines et basses mers tombent à moins de 10 min, les
-//! hauteurs à quelques pour cent. Les bassins hors du maillage de FES2022, où
-//! la grille n'est qu'extrapolée, sont faux : rade de Brest (un plateau
-//! uniforme, marée 20 min trop tôt), fond de la baie du Mont-Saint-Michel
-//! (marnage de plus de 16 m sur les polders).
+//! hauteurs à quelques pour cent. La rade de Brest, pourtant dans le maillage de
+//! FES2022 (son masque), y est fausse : marée 23 min trop tôt. Au fond de la
+//! baie du Mont-Saint-Michel, le marnage atteint 16,5 m (enveloppe sur 19 ans),
+//! vraisemblance **à vérifier**. Les tiles loin de toute donnée native
+//! (estuaires) prennent les valeurs de l'embouchure ; le masque n'est pas lu.
 
 use std::path::{Path, PathBuf};
 
