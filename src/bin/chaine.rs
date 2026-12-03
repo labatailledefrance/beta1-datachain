@@ -14,6 +14,8 @@
 //! chaine monde --source ne_10m_land.shp --sortie monde.bin
 //! chaine lieux --sortie lieux.bin DOSSIER…
 //! chaine communes --sortie communes.bin --national z0.bin … DOSSIER…
+//! chaine marees --fes FES2022B_OCEAN_TIDE_EXTRAPOLATED/ --index index.bin --sortie marees.bin
+//! chaine annuaire --marees marees.bin --tile x146_y6838 --de 2026-12-03 --jours 3
 //! chaine verifier-relief PAQUET…
 //! ```
 
@@ -23,7 +25,8 @@ use std::process::ExitCode;
 use beta1_datachain::erreur::{Contexte, Res};
 use beta1_datachain::geo::TileId;
 use beta1_datachain::{
-    carte, cch, chaine, communes, controle, depot, graphe, index, lieux, meteo, monde, national, paquets, relief,
+    carte, cch, chaine, communes, controle, depot, graphe, index, lieux, marees, meteo, monde, national, paquets,
+    relief,
 };
 use clap::{Args, Parser, Subcommand};
 
@@ -131,6 +134,33 @@ enum Commande {
         /// Dernière échéance gardée (heures, 48 au plus ; moins pour un essai).
         #[arg(long, default_value_t = 48)]
         heures: u32,
+    },
+    /// Constantes de FES2022 (fichiers `<onde>_fes2022.nc` ou `.nc.xz`) →
+    /// marées des tiles côtières de l'index (A-11, G-02).
+    Marees {
+        /// Fichiers de FES2022, ou dossiers qui les contiennent (toute profondeur).
+        #[arg(long, num_args = 1..)]
+        fes: Vec<PathBuf>,
+        #[arg(long)]
+        index: PathBuf,
+        #[arg(long)]
+        sortie: PathBuf,
+    },
+    /// Pleines et basses mers d'une tile (heures UTC), pour comparer à un annuaire.
+    Annuaire {
+        #[arg(long)]
+        marees: PathBuf,
+        /// Tile (« x146_y6838 »).
+        #[arg(long)]
+        tile: String,
+        /// Zone de projection de la tile.
+        #[arg(long, default_value_t = 0)]
+        zone: u8,
+        /// Premier jour (AAAA-MM-JJ, UTC).
+        #[arg(long)]
+        de: String,
+        #[arg(long, default_value_t = 1)]
+        jours: u32,
     },
     /// Décode toutes les dalles de paquets de relief.
     VerifierRelief { paquets: Vec<PathBuf> },
@@ -270,6 +300,27 @@ fn executer(cli: Cli) -> Res<ExitCode> {
         Commande::Meteo { sortie, connexions, heures } => {
             let (run, nouveau) = meteo::executer(&sortie, connexions, heures)?;
             println!("run {}{}", meteo::iso(run), if nouveau { "" } else { " (déjà là)" });
+        }
+        Commande::Marees { fes, index, sortie } => {
+            println!("empreinte {}", marees::executer(&fes, &index, &sortie)?);
+        }
+        Commande::Annuaire { marees: f, tile, zone, de, jours } => {
+            let t = tile_de(&tile)?;
+            let t = beta1_common::geo::TileId::from_zone(zone, t.ix, t.iy).ctx(format!("zone {zone} inconnue"))?;
+            let b = std::fs::read(&f).ctx(f.display())?;
+            let m =
+                beta1_common::marees::Marees::decode(&b).map_err(|_| format!("{} : fichier invalide", f.display()))?;
+            let c = m.constantes(t).ctx(format!("{tile} : pas de marée sur cette tile"))?;
+            println!(
+                "{tile} : niveau moyen {:.2} m, plus haute mer {:+.2} m, plus basse {:+.2} m",
+                f64::from(c.niveau_moyen) / 100.0,
+                f64::from(c.plus_haute) / 100.0,
+                f64::from(c.plus_basse) / 100.0
+            );
+            let d0 = marees::jour(&de).ctx(format!("--de {de} : AAAA-MM-JJ attendu"))?;
+            for (h, z, pleine) in m.extremes(t, d0, d0 + i64::from(jours) * 86_400_000) {
+                println!("{} {} {z:+.2} m", meteo::iso(h), if pleine { "PM" } else { "BM" });
+            }
         }
         Commande::VerifierRelief { paquets } => {
             let mut mal = 0;

@@ -34,7 +34,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commande {
-    /// Régénère le manifeste depuis les flux de l'IGN (garde INSEE et SHA-256 connus).
+    /// Régénère le manifeste depuis les flux de l'IGN (garde les sources hors IGN et les SHA-256 connus).
     Inventaire {
         /// Zones à inventorier (toutes par défaut) ; les autres lignes sont gardées.
         #[arg(long, value_delimiter = ',')]
