@@ -1,0 +1,10 @@
+# Exceptions aux scans trivy de ce dépôt (trivy image et trivy config, en CI).
+# Vide par défaut : toute vulnérabilité HIGH ou CRITICAL corrigeable bloque la CI.
+#
+# Une exception par ligne, sa justification juste au-dessus, et toujours une
+# date d'expiration : passé cette date, l'exception tombe et la CI bloque de nouveau.
+#
+#   # Déni de service sur QUIC ; rien dans l'image ne fait de QUIC.
+#   CVE-AAAA-NNNNN exp:AAAA-MM-JJ
+#
+# Pour une règle de configuration, son identifiant (AVD-KSV-0001, DS002…).
