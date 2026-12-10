@@ -73,7 +73,7 @@ jobs:
       security-events: write
   dco:
     if: github.event_name == 'pull_request'
-    uses: labatailledefrance/.github/.github/workflows/dco.yml@37771a0a57ec1b31c7d138831708fd0bae5b954a # v2.4.0
+    uses: labatailledefrance/.github/.github/workflows/dco.yml@aa3d3ca153c1d1a2cfff60b6c4aa6a822ffd8976 # v2.5.0
     permissions:
       contents: read
   # Image : seulement après fusion ou sur un tag (les PR de forks n'ont pas les
