@@ -8,3 +8,10 @@
 #   CVE-AAAA-NNNNN exp:AAAA-MM-JJ
 #
 # Pour une règle de configuration, son identifiant (AVD-KSV-0001, DS002…).
+
+# glibc (libc6 de dhi.io/static:20250419-glibc-debian13) : élévation de privilèges
+# par les programmes AT_SECURE (setuid, setgid). L'image ne contient que la chaîne,
+# sans programme setuid ; le chart la lance sans root, sans capability et avec
+# allowPrivilegeEscalation à false (no_new_privs). Pas d'image static corrigée sur
+# dhi.io ; même exception que beta1-server.
+CVE-2026-136270 exp:2026-12-23
