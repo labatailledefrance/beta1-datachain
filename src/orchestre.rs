@@ -12,7 +12,7 @@
 //!   FES2022B_OCEAN_TIDE_EXTRAPOLATED/<onde>_fes2022.nc.xz   fournis à la main (marées)
 //! tiles/                         PVC « tiles »
 //!   <publication>.partiel/       en cours : national/, departements/, journaux/
-//!   <publication>/               terminée : departements/D029/…, graphe.bin, cch.bin, index.bin, carte/, paquets.bin, monde.bin, lieux.bin, communes.bin, marees.bin, MANIFESTE, COMPLET
+//!   <publication>/               terminée : departements/D029/…, graphe.bin, cch.bin, index.bin, carte/, paquets.bin, monde.bin, lieux.bin, communes.bin, fragments.bin, marees.bin, MANIFESTE, COMPLET
 //! ```
 //!
 //! Chaque résultat est écrit à part puis renommé : un résultat présent est

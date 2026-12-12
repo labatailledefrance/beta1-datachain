@@ -79,14 +79,7 @@ pub struct LieuTile {
 
 /// Commune de la case de 2 m du point `local` d'une tile.
 fn commune_en(c: &sections::Communes, local: [f32; 2]) -> Option<u32> {
-    let case = |v: f32| (((v + 500.0) / 2.0).floor() as usize).min(sections::GRID - 1);
-    let (a, b) = (case(local[0]), case(local[1]));
-    let k = match (&c.map, &c.outside) {
-        (Some(m), _) => usize::from(*m.get(b * sections::GRID + a)?),
-        (None, Some(o)) if o.get(a, b) => return None,
-        _ => 0,
-    };
-    c.fragments.get(k).map(|f| f.code)
+    c.code_en(local)
 }
 
 /// Lieux écrits à la main : `categorie,zone,lat,lon,nom`.
