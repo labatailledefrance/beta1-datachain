@@ -14,6 +14,7 @@
 //! chaine monde --source ne_10m_land.shp --sortie monde.bin
 //! chaine lieux --sortie lieux.bin DOSSIER…
 //! chaine communes --sortie communes.bin --national z0.bin … DOSSIER…
+//! chaine fragments --sortie fragments.bin DOSSIER…
 //! chaine marees --fes FES2022B_OCEAN_TIDE_EXTRAPOLATED/ --index index.bin --sortie marees.bin
 //! chaine annuaire --marees marees.bin --tile x146_y6838 --de 2026-12-03 --jours 3
 //! chaine verifier-relief PAQUET…
@@ -25,8 +26,8 @@ use std::process::ExitCode;
 use beta1_datachain::erreur::{Contexte, Res};
 use beta1_datachain::geo::TileId;
 use beta1_datachain::{
-    carte, cch, chaine, communes, controle, depot, graphe, index, lieux, marees, meteo, monde, national, paquets,
-    relief,
+    carte, cch, chaine, communes, controle, depot, fragments, graphe, index, lieux, marees, meteo, monde, national,
+    paquets, relief,
 };
 use clap::{Args, Parser, Subcommand};
 
@@ -115,6 +116,12 @@ enum Commande {
         /// Références nationales `z<zone>.bin` (une par zone).
         #[arg(long, required = true)]
         national: Vec<PathBuf>,
+        dossiers: Vec<PathBuf>,
+    },
+    /// Départements produits → communes et habitants de chaque tile (serveur, vue contrôle).
+    Fragments {
+        #[arg(long)]
+        sortie: PathBuf,
         dossiers: Vec<PathBuf>,
     },
     /// Terres de Natural Earth (shapefile) → masque du monde (globe du client).
@@ -293,6 +300,9 @@ fn executer(cli: Cli) -> Res<ExitCode> {
         }
         Commande::Communes { sortie, national, dossiers } => {
             println!("empreinte {}", communes::executer(&national, &dossiers, &sortie)?);
+        }
+        Commande::Fragments { sortie, dossiers } => {
+            println!("empreinte {}", fragments::executer(&dossiers, &sortie)?);
         }
         Commande::Monde { source, sortie } => {
             println!("empreinte {}", monde::executer(&source, &sortie)?);

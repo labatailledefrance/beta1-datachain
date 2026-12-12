@@ -11,14 +11,15 @@
 //!   [`lieux`](crate::lieux)) la plus proche de la mairie, sinon du centre de la
 //!   commune, dans la même zone de projection ; aucune outre-mer (électricité
 //!   d'office) ;
-//! - **zone d'eau** : l'usine d'eau potable la plus proche, même règle.
+//! - **zone d'eau** : l'usine d'eau potable la plus proche, même règle ;
+//! - **nom** : celui de la référence nationale (vue contrôle du client, C-02).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use beta1_common::communes::{Centrale, Commune, Communes, Usine};
 use beta1_common::geo::{Pos, TILE_SIZE, TileId};
-use beta1_common::lieux::{CATEGORIES, Lieu};
+use beta1_common::lieux::{CATEGORIES, Lieu, MAX_NOM};
 use beta1_common::tile::codes;
 
 use crate::erreur::{Contexte, Res};
@@ -96,6 +97,16 @@ fn plus_proche(p: Pos, cibles: &[Pos]) -> Option<u32> {
 
 /// Calcule les communes depuis les références nationales (`z<zone>.bin`), les
 /// lieux et les lieux des tiles.
+/// Le nom, coupé à [`MAX_NOM`] octets sur une limite de caractère (aucun nom de commune
+/// n'en approche).
+fn borne(nom: &str) -> String {
+    let mut n = MAX_NOM.min(nom.len());
+    while !nom.is_char_boundary(n) {
+        n -= 1;
+    }
+    nom[..n].to_owned()
+}
+
 pub fn calculer(nationaux: &[PathBuf], lieux: &[Lieu], tiles: &[LieuTile]) -> Res<Communes> {
     let cat = |n: &str| CATEGORIES.iter().position(|c| *c == n).map(|k| k as u8);
     let centrales: Vec<Centrale> = lieux
@@ -147,6 +158,7 @@ pub fn calculer(nationaux: &[PathBuf], lieux: &[Lieu], tiles: &[LieuTile]) -> Re
             let point = m.or_else(|| centre(&c.polys).and_then(|[x, y]| pos_zone(zone, x, y)));
             communes.entry(code).or_insert_with(|| Commune {
                 code,
+                nom: borne(&c.nom),
                 mairie: m,
                 centrale: point.filter(|_| metropole).and_then(|p| plus_proche(p, &pos_c)),
                 usine: point.filter(|_| metropole).and_then(|p| plus_proche(p, &pos_u)),

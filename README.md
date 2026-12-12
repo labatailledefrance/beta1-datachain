@@ -56,7 +56,7 @@ Le manifeste les vérifie (taille, SHA-256) à chaque publication. Sans eux, `da
 
 ### `datachain`
 
-La publication complète, celle que lance le chart `game` : téléchargement des sources (le manifeste est compilé dans le binaire), un processus `chaine` par département, contrôle des raccords entre départements, puis graphe routier, carte, index, lieux, communes et marées. Le résultat est écrit dans `<tiles>/<publication>/`, marqué `COMPLET` à la fin ; relancé, `datachain` reprend où il s'était arrêté et réutilise ce qui n'a pas changé depuis une publication précédente. Le binaire `chaine` doit être dans le même dossier. Codes de sortie : 0 publication complète, 1 échec.
+La publication complète, celle que lance le chart `game` : téléchargement des sources (le manifeste est compilé dans le binaire), un processus `chaine` par département, contrôle des raccords entre départements, puis graphe routier, carte, index, lieux, communes, fragments (communes et habitants de chaque tile) et marées. Le résultat est écrit dans `<tiles>/<publication>/`, marqué `COMPLET` à la fin ; relancé, `datachain` reprend où il s'était arrêté et réutilise ce qui n'a pas changé depuis une publication précédente. Le binaire `chaine` doit être dans le même dossier. Codes de sortie : 0 publication complète, 1 échec.
 
 | Option | Rôle | Défaut |
 |---|---|---|
@@ -82,7 +82,8 @@ La publication complète, celle que lance le chart `game` : téléchargement des
 | `controle DOSSIER…` | relit les tiles avec les décodeurs du jeu : doublons, raccords entre départements |
 | `graphe --sortie FICHIER DOSSIER…`, `cch --graphe FICHIER --sortie FICHIER` | graphe routier national ; sa structure de recherche de chemin (CCH), lue telle quelle par le serveur |
 | `index`, `carte`, `paquets`, `lieux --sortie … DOSSIER…` | index national des tiles, carte de fond (pyramide de niveaux de zoom), liste des paquets de chaque département, lieux d'intérêt (tiles et `sources/lieux.csv`) |
-| `communes --sortie FICHIER --national FICHIER DOSSIER…` | communes du jeu : voisines, mairie, centrale ou barrage, usine d'eau potable ; `--national` répétable, une référence par zone |
+| `communes --sortie FICHIER --national FICHIER DOSSIER…` | communes du jeu : nom, voisines, mairie, centrale ou barrage, usine d'eau potable ; `--national` répétable, une référence par zone |
+| `fragments --sortie FICHIER DOSSIER…` | communes de chaque tile et leurs habitants (serveur : zombies par commune) |
 | `monde --source SHP --sortie FICHIER` | terres de Natural Earth → masque des terres du globe |
 | `marees --fes FICHIER… --index FICHIER --sortie FICHIER` | constantes de FES2022 (`.nc` ou `.nc.xz`, ou leurs dossiers) → marées des tiles côtières de l'index : amplitude et phase de 34 ondes, plus haute et plus basse mer sur 19 ans |
 | `annuaire --marees FICHIER --tile x146_y6838 [--zone 0] --de AAAA-MM-JJ [--jours N]` | pleines et basses mers d'une tile (heures UTC), à comparer à un annuaire des marées |

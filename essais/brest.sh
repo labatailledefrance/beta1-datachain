@@ -6,9 +6,9 @@
 # essais/brest-index.empreinte, et leur carte de fond, comparée à
 # essais/brest-carte.empreinte ; puis la liste de leurs paquets, comparée à
 # essais/brest-paquets.empreinte, et le masque du monde (Natural Earth),
-# comparé à essais/monde.empreinte, et leurs lieux et communes, comparés à
-# essais/brest-lieux.empreinte et essais/brest-communes.empreinte. La CI le
-# lance à chaque PR.
+# comparé à essais/monde.empreinte, et leurs lieux, communes et fragments,
+# comparés à essais/brest-lieux.empreinte, essais/brest-communes.empreinte et
+# essais/brest-fragments.empreinte. La CI le lance à chaque PR.
 #
 #   essais/brest.sh preparer DOSSIER   sources → entrées (GeoPackage, relief réduit, national) ; ~5 Go téléchargés
 #   essais/brest.sh verifier DOSSIER   entrées → tiles, comparées à l'empreinte attendue
@@ -91,6 +91,10 @@ case $ETAPE in
     attendue=$(tr -d '[:space:]' < "$ICI/brest-communes.empreinte")
     echo "communes : $communes (attendu : $attendue)"
     test "$communes" = "$attendue"
+    fragments=$("$BIN/chaine" fragments --sortie "$D/fragments.bin" "$D/sortie" | awk '$1 == "empreinte" { print $2 }')
+    attendue=$(tr -d '[:space:]' < "$ICI/brest-fragments.empreinte")
+    echo "fragments : $fragments (attendu : $attendue)"
+    test "$fragments" = "$attendue"
     ;;
   *)
     echo "étape inconnue : $ETAPE (preparer ou verifier)" >&2

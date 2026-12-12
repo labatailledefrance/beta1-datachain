@@ -334,8 +334,9 @@ fn executer(cli: &Cli) -> Res<()> {
         .collect();
     nationaux.sort();
     let empreinte_communes = beta1_datachain::communes::executer(&nationaux, &dossiers, &travail.join("communes.bin"))?;
+    let empreinte_fragments = beta1_datachain::fragments::executer(&dossiers, &travail.join("fragments.bin"))?;
     journal(&format!(
-        "paquets {empreinte_paquets}, monde {empreinte_monde}, lieux {empreinte_lieux}, communes {empreinte_communes}"
+        "paquets {empreinte_paquets}, monde {empreinte_monde}, lieux {empreinte_lieux}, communes {empreinte_communes}, fragments {empreinte_fragments}"
     ));
 
     // 9 bis. Marées des tiles côtières de l'index (FES2022), sauf --sans-marees.
@@ -371,6 +372,7 @@ fn executer(cli: &Cli) -> Res<()> {
     m.push_str(&format!("monde {empreinte_monde}\n"));
     m.push_str(&format!("lieux {empreinte_lieux}\n"));
     m.push_str(&format!("communes {empreinte_communes}\n"));
+    m.push_str(&format!("fragments {empreinte_fragments}\n"));
     if let Some(e) = &empreinte_marees {
         m.push_str(&format!("marees {e}\n"));
     }

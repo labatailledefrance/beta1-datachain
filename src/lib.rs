@@ -26,6 +26,7 @@ pub mod communes;
 pub mod controle;
 pub mod depot;
 pub mod emprise;
+pub mod fragments;
 pub mod geo;
 pub mod gpkg;
 pub mod graphe;
