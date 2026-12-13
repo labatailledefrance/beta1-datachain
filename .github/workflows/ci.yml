@@ -92,3 +92,15 @@ jobs:
       packages: write
       id-token: write
       attestations: write
+
+  # Résultat de la CI dans le salon #github-actions du Discord.
+  discord:
+    if: ${{ !cancelled() }}
+    needs: [rust, essai-brest, securite, codeql, dco, image]
+    uses: labatailledefrance/.github/.github/workflows/discord.yml@70e76a9f435a3728dde087c87902daf0c65de57a # v2.6.0
+    with:
+      resultats: ${{ toJSON(needs) }}
+    secrets:
+      webhook: ${{ secrets.DISCORD_WEBHOOK }}
+    permissions:
+      actions: read
