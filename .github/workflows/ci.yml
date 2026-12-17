@@ -10,7 +10,7 @@ permissions: {}
 
 jobs:
   rust:
-    uses: labatailledefrance/.github/.github/workflows/rust.yml@aa3d3ca153c1d1a2cfff60b6c4aa6a822ffd8976 # v2.5.0
+    uses: labatailledefrance/.github/.github/workflows/rust.yml@70e76a9f435a3728dde087c87902daf0c65de57a # v2.6.0
     permissions:
       contents: read
   # Jeu d'essai de Brest : vraies sources du Finistère, 25 tiles, empreinte
