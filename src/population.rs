@@ -186,7 +186,7 @@ pub fn par_commune(communes: &[crate::objets::Commune], dept: &str, bats: &[Bati
                     && b.cx <= bb[2]
                     && b.cy >= bb[1]
                     && b.cy <= bb[3]
-                    && crate::chaine::dans_poly([b.cx, b.cy], &c.polys)
+                    && crate::gpkg::dans_poly([b.cx, b.cy], &c.polys)
             })
             .collect();
         if ks.iter().any(|&k| bats[k].residentiel()) {

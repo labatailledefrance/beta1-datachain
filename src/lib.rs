@@ -7,7 +7,8 @@
 //! - Chaîne (portée de P-26) : GeoPackage de la BD TOPO ([`gpkg`]), paquets de
 //!   relief du RGE ALTI ([`relief`], [`depot`]), référence nationale des
 //!   communes et des côtes ([`national`]), production d'un département
-//!   ([`chaine`]) et contrôle des raccords entre départements ([`controle`]).
+//!   ([`chaine`]) et ses rapports ([`rapports`]), contrôle des raccords entre
+//!   départements ([`controle`]).
 //! - Après les départements : graphe routier national, ordre CCH compris
 //!   ([`graphe`]), index ([`index`]), carte ([`carte`]), liste des paquets
 //!   ([`paquets`]) ; masque des terres du monde ([`monde`]).
@@ -44,6 +45,7 @@ pub mod orchestre;
 pub mod paquets;
 pub mod population;
 pub mod portes;
+pub mod rapports;
 pub mod raster;
 pub mod relief;
 pub mod reutilisation;

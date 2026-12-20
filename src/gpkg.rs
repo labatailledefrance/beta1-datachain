@@ -42,6 +42,31 @@ impl Geom {
     }
 }
 
+/// Point dans des polygones (règle pair-impair, trous compris).
+pub fn dans_poly(p: [f64; 2], ps: &[Polygone]) -> bool {
+    let mut dedans = false;
+    for poly in ps {
+        for a in poly {
+            let k = a.len();
+            for i in 0..k {
+                let (u, v) = (a[i], a[(i + 1) % k]);
+                if (u[1] <= p[1]) != (v[1] <= p[1]) {
+                    let x = u[0] + (p[1] - u[1]) * (v[0] - u[0]) / (v[1] - u[1]);
+                    if x > p[0] {
+                        dedans = !dedans;
+                    }
+                }
+            }
+        }
+    }
+    dedans
+}
+
+/// Longueur à plat (x, y) d'une ligne, en mètres.
+pub fn longueur(l: &[[f64; 3]]) -> f64 {
+    l.windows(2).map(|s| ((s[1][0] - s[0][0]).powi(2) + (s[1][1] - s[0][1]).powi(2)).sqrt()).sum()
+}
+
 struct Lecteur<'a> {
     b: &'a [u8],
     off: usize,

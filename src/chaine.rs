@@ -16,7 +16,8 @@
 //! 7. **fusion** de la zone accessible (union-find sur les bords) ;
 //! 8. **passe 2** par tile : zone, cours fermées et passages, relief raccordé,
 //!    assemblage et empreinte ;
-//! 9. **écriture** des paquets.
+//! 9. **écriture** des paquets, puis des rapports ([`crate::rapports`] : communes,
+//!    tiles, relief, étapes, contrôles, lieux).
 //!
 //! Déterminisme : aucune étape ne dépend de l'ordre d'exécution des tâches.
 //! Les phases parallèles ne travaillent que sur leur tile, à partir de listes
@@ -25,17 +26,16 @@
 
 use crate::erreur::{Contexte, Res};
 use crate::geo::{Laea2L93, TileId};
-use crate::gpkg::{Geom, Ligne, Polygone};
+use crate::gpkg::{Geom, Ligne, Polygone, dans_poly, longueur};
 use crate::mesure::{Etapes, ms};
 use crate::objets::{self, Batiment, Donnees};
 use crate::raster::{self, Bitmap, Fenetre};
 use crate::tuile::{self, Ecrivain, Entete, Sec, Section, q};
 use crate::zone;
-use crate::{depot, emprise, portes};
+use crate::{depot, emprise, portes, rapports};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 pub struct Params {
@@ -308,10 +308,6 @@ pub fn couper(l: &Ligne) -> Vec<(TileId, Vec<[f64; 3]>)> {
     out
 }
 
-pub fn longueur(l: &[[f64; 3]]) -> f64 {
-    l.windows(2).map(|s| ((s[1][0] - s[0][0]).powi(2) + (s[1][1] - s[0][1]).powi(2)).sqrt()).sum()
-}
-
 /// Pont (B-03) : un ouvrage « Pont » de la BD TOPO et ce qu'on en déduit.
 pub struct Pont {
     pub id: u64,
@@ -363,25 +359,6 @@ fn dist_seg(p: [f64; 2], l: &Ligne) -> f64 {
     d
 }
 
-pub fn dans_poly(p: [f64; 2], ps: &[Polygone]) -> bool {
-    let mut dedans = false;
-    for poly in ps {
-        for a in poly {
-            let k = a.len();
-            for i in 0..k {
-                let (u, v) = (a[i], a[(i + 1) % k]);
-                if (u[1] <= p[1]) != (v[1] <= p[1]) {
-                    let x = u[0] + (p[1] - u[1]) * (v[0] - u[0]) / (v[1] - u[1]);
-                    if x > p[0] {
-                        dedans = !dedans;
-                    }
-                }
-            }
-        }
-    }
-    dedans
-}
-
 pub struct Repartition {
     pub bat_r: Vec<Vec<u32>>, // bâtiments à rastériser (boîte)
     pub bat_p: Vec<Vec<u32>>, // bâtiments possédés (centroïde)
@@ -406,32 +383,10 @@ pub struct Repartition {
 
 pub fn repartir(d: &Donnees, m: &Monde, pop_points: &[(f64, f64, u32)]) -> Repartition {
     let bat_r = ranger(m, d.batiments.len(), 0.0, |k| bbox_polys(&d.batiments[k].polys));
-    let mut bat_p = vec![Vec::new(); m.n()];
-    let mut bat_hors = 0;
-    for (k, b) in d.batiments.iter().enumerate() {
-        match m.pos.get(&TileId::de(b.cx, b.cy)) {
-            Some(&t) => bat_p[t].push(k as u32),
-            None => bat_hors += 1,
-        }
-    }
+    let (bat_p, bat_hors) = posseder_batiments(d, m);
     // Routes et voies ferrées découpées aux bords.
-    let decoupe = |lignes: Vec<&Ligne>| -> (Vec<Vec<Morceau>>, f64, f64) {
-        let morceaux: Vec<Vec<(TileId, Vec<[f64; 3]>)>> = lignes.par_iter().map(|l| couper(l)).collect();
-        let mut par_tile: Vec<Vec<Morceau>> = (0..m.n()).map(|_| Vec::new()).collect();
-        let (mut ls, mut lm) = (0.0, 0.0);
-        for (src, ms) in morceaux.into_iter().enumerate() {
-            ls += longueur(lignes[src]);
-            for (rang, (t, pts)) in ms.into_iter().enumerate() {
-                lm += longueur(&pts);
-                if let Some(&i) = m.pos.get(&t) {
-                    par_tile[i].push(Morceau { src: src as u32, rang: rang as u16, pts });
-                }
-            }
-        }
-        (par_tile, ls, lm)
-    };
-    let (routes, ls, lm) = decoupe(d.routes.iter().map(|r| &r.ligne).collect());
-    let (voies, _, _) = decoupe(d.voies.iter().map(|r| &r.ligne).collect());
+    let (routes, ls, lm) = decouper(m, d.routes.iter().map(|r| &r.ligne).collect());
+    let (voies, _, _) = decouper(m, d.voies.iter().map(|r| &r.ligne).collect());
     let routes_r = ranger(m, d.routes.len(), 2.0, |k| {
         let r = &d.routes[k];
         if r.pos_sol < 0 || r.nature == 9 || r.nature == 11 { [1.0, 1.0, 0.0, 0.0] } else { bbox_ligne(&r.ligne) }
@@ -457,96 +412,168 @@ pub fn repartir(d: &Donnees, m: &Monde, pop_points: &[(f64, f64, u32)]) -> Repar
             points_pop[t].push((x, y, n));
         }
     }
+    let ponts_v = ponts(d, m, &eaux_l, &eaux_s);
+    let (ponts, mut st) = ranger_ponts(m, ponts_v);
+    compter_troncons(d, m, &routes, &mut st);
+    Repartition {
+        bat_r,
+        bat_p,
+        bat_hors,
+        routes,
+        voies,
+        routes_r,
+        murs,
+        veg,
+        haies,
+        eaux_s,
+        eaux_l,
+        estran,
+        communes,
+        lieux: lieux_r,
+        ponts,
+        points_pop,
+        longueur_routes_src: ls,
+        longueur_routes_morceaux: lm,
+        ponts_stats: st,
+    }
+}
 
-    // Ponts : un ouvrage « Pont » ; routes dessus (position ≥ 1, à moins de
-    // 5 m), ce qu'il franchit (eau, route ou voie au sol, à moins de 3 m).
+/// Bâtiments possédés par chaque tile (celle de leur centroïde), et le nombre de ceux qui
+/// tombent hors des tiles traitées.
+fn posseder_batiments(d: &Donnees, m: &Monde) -> (Vec<Vec<u32>>, usize) {
+    let mut bat_p = vec![Vec::new(); m.n()];
+    let mut bat_hors = 0;
+    for (k, b) in d.batiments.iter().enumerate() {
+        match m.pos.get(&TileId::de(b.cx, b.cy)) {
+            Some(&t) => bat_p[t].push(k as u32),
+            None => bat_hors += 1,
+        }
+    }
+    (bat_p, bat_hors)
+}
+
+/// Lignes découpées aux bords des tiles, rangées par tile ; longueurs totales des sources
+/// et des morceaux (contrôle de la découpe).
+fn decouper(m: &Monde, lignes: Vec<&Ligne>) -> (Vec<Vec<Morceau>>, f64, f64) {
+    let morceaux: Vec<Vec<(TileId, Vec<[f64; 3]>)>> = lignes.par_iter().map(|l| couper(l)).collect();
+    let mut par_tile: Vec<Vec<Morceau>> = (0..m.n()).map(|_| Vec::new()).collect();
+    let (mut ls, mut lm) = (0.0, 0.0);
+    for (src, ms) in morceaux.into_iter().enumerate() {
+        ls += longueur(lignes[src]);
+        for (rang, (t, pts)) in ms.into_iter().enumerate() {
+            lm += longueur(&pts);
+            if let Some(&i) = m.pos.get(&t) {
+                par_tile[i].push(Morceau { src: src as u32, rang: rang as u16, pts });
+            }
+        }
+    }
+    (par_tile, ls, lm)
+}
+
+/// Objets rangés par tile parmi lesquels on cherche ce qu'un pont porte et franchit.
+struct Voisinage<'a> {
+    routes: &'a [Vec<u32>],
+    voies: &'a [Vec<u32>],
+    eaux_l: &'a [Vec<u32>],
+    eaux_s: &'a [Vec<u32>],
+}
+
+/// Ponts : un ouvrage « Pont » ; routes dessus (position ≥ 1, à moins de
+/// 5 m), ce qu'il franchit (eau, route ou voie au sol, à moins de 3 m).
+fn ponts(d: &Donnees, m: &Monde, eaux_l: &[Vec<u32>], eaux_s: &[Vec<u32>]) -> Vec<Option<Pont>> {
     let routes_g = ranger(m, d.routes.len(), 0.0, |k| bbox_ligne(&d.routes[k].ligne));
     let voies_g = ranger(m, d.voies.len(), 0.0, |k| bbox_ligne(&d.voies[k].ligne));
+    let v = Voisinage { routes: &routes_g, voies: &voies_g, eaux_l, eaux_s };
     let ouvrages: Vec<usize> = (0..d.constructions.len()).filter(|&k| d.constructions[k].nature == "Pont").collect();
-    let ponts_v: Vec<Option<Pont>> = ouvrages
-        .par_iter()
-        .map(|&k| {
-            let c = &d.constructions[k];
-            let b = c.geom.bbox();
-            let tile = TileId::de((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
-            let &ti = m.pos.get(&tile)?;
-            let _ = ti;
-            let ech = echantillons(&c.geom);
-            let mut cand_r = BTreeSet::new();
-            let mut cand_v = BTreeSet::new();
-            let mut cand_el = BTreeSet::new();
-            let mut cand_es = BTreeSet::new();
-            for t in tiles_de(b, 5.0) {
-                if let Some(&i) = m.pos.get(&t) {
-                    cand_r.extend(routes_g[i].iter().copied());
-                    cand_v.extend(voies_g[i].iter().copied());
-                    cand_el.extend(eaux_l[i].iter().copied());
-                    cand_es.extend(eaux_s[i].iter().copied());
-                }
+    ouvrages.par_iter().map(|&k| pont(d, m, &v, k)).collect()
+}
+
+/// Un ouvrage « Pont » (indice dans les constructions) et ce qu'on en déduit ; aucun si sa
+/// tile n'est pas traitée.
+fn pont(d: &Donnees, m: &Monde, v: &Voisinage, k: usize) -> Option<Pont> {
+    let c = &d.constructions[k];
+    let b = c.geom.bbox();
+    let tile = TileId::de((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
+    let &ti = m.pos.get(&tile)?;
+    let _ = ti;
+    let ech = echantillons(&c.geom);
+    let mut cand_r = BTreeSet::new();
+    let mut cand_v = BTreeSet::new();
+    let mut cand_el = BTreeSet::new();
+    let mut cand_es = BTreeSet::new();
+    for t in tiles_de(b, 5.0) {
+        if let Some(&i) = m.pos.get(&t) {
+            cand_r.extend(v.routes[i].iter().copied());
+            cand_v.extend(v.voies[i].iter().copied());
+            cand_el.extend(v.eaux_l[i].iter().copied());
+            cand_es.extend(v.eaux_s[i].iter().copied());
+        }
+    }
+    let mut portees = BTreeSet::new();
+    let pres = |l: &Ligne, s: f64| ech.iter().any(|p| dist_seg(*p, l) <= s);
+    let (mut largeur_dm, mut importance, mut nature_route, mut poids_dt, mut nr, mut nv, mut franchit) =
+        (0u16, 9u8, 255u8, 0u16, 0u16, 0u16, 0u8);
+    for &r in &cand_r {
+        let r = &d.routes[r as usize];
+        if r.pos_sol >= 1 && pres(&r.ligne, 5.0) {
+            nr += 1;
+            portees.insert(r.id);
+            largeur_dm = largeur_dm.max(r.largeur_dm);
+            if r.importance < importance {
+                importance = r.importance;
+                nature_route = r.nature;
             }
-            let mut portees = BTreeSet::new();
-            let pres = |l: &Ligne, s: f64| ech.iter().any(|p| dist_seg(*p, l) <= s);
-            let (mut largeur_dm, mut importance, mut nature_route, mut poids_dt, mut nr, mut nv, mut franchit) =
-                (0u16, 9u8, 255u8, 0u16, 0u16, 0u16, 0u8);
-            for &r in &cand_r {
-                let r = &d.routes[r as usize];
-                if r.pos_sol >= 1 && pres(&r.ligne, 5.0) {
-                    nr += 1;
-                    portees.insert(r.id);
-                    largeur_dm = largeur_dm.max(r.largeur_dm);
-                    if r.importance < importance {
-                        importance = r.importance;
-                        nature_route = r.nature;
-                    }
-                    if r.poids_dt > 0 {
-                        poids_dt = if poids_dt == 0 { r.poids_dt } else { poids_dt.min(r.poids_dt) };
-                    }
-                } else if r.pos_sol == 0 && pres(&r.ligne, 3.0) {
-                    franchit |= 2;
-                }
+            if r.poids_dt > 0 {
+                poids_dt = if poids_dt == 0 { r.poids_dt } else { poids_dt.min(r.poids_dt) };
             }
-            for &v in &cand_v {
-                let v = &d.voies[v as usize];
-                if v.pos_sol >= 1 && pres(&v.ligne, 5.0) {
-                    nv += 1;
-                } else if v.pos_sol == 0 && pres(&v.ligne, 3.0) {
-                    franchit |= 4;
-                }
+        } else if r.pos_sol == 0 && pres(&r.ligne, 3.0) {
+            franchit |= 2;
+        }
+    }
+    for &vo in &cand_v {
+        let vo = &d.voies[vo as usize];
+        if vo.pos_sol >= 1 && pres(&vo.ligne, 5.0) {
+            nv += 1;
+        } else if vo.pos_sol == 0 && pres(&vo.ligne, 3.0) {
+            franchit |= 4;
+        }
+    }
+    for &e in &cand_el {
+        if pres(&d.eaux_lin[e as usize].ligne, 3.0) {
+            franchit |= 1;
+        }
+    }
+    if franchit & 1 == 0 {
+        for &e in &cand_es {
+            if ech.iter().any(|p| dans_poly(*p, &d.eaux_surf[e as usize].polys)) {
+                franchit |= 1;
+                break;
             }
-            for &e in &cand_el {
-                if pres(&d.eaux_lin[e as usize].ligne, 3.0) {
-                    franchit |= 1;
-                }
-            }
-            if franchit & 1 == 0 {
-                for &e in &cand_es {
-                    if ech.iter().any(|p| dans_poly(*p, &d.eaux_surf[e as usize].polys)) {
-                        franchit |= 1;
-                        break;
-                    }
-                }
-            }
-            let longueur = match &c.geom {
-                Geom::Lignes(ls) => ls.iter().map(|l| longueur(l)).sum(),
-                _ => (b[2] - b[0]).max(b[3] - b[1]),
-            };
-            Some(Pont {
-                id: c.id,
-                geom: c.geom.clone(),
-                tile,
-                longueur,
-                largeur_dm,
-                importance,
-                nature_route,
-                poids_dt,
-                franchit,
-                routes: nr,
-                portees: portees.into_iter().collect(),
-                voies: nv,
-                toponyme: c.toponyme.clone(),
-            })
-        })
-        .collect();
+        }
+    }
+    let longueur = match &c.geom {
+        Geom::Lignes(ls) => ls.iter().map(|l| longueur(l)).sum(),
+        _ => (b[2] - b[0]).max(b[3] - b[1]),
+    };
+    Some(Pont {
+        id: c.id,
+        geom: c.geom.clone(),
+        tile,
+        longueur,
+        largeur_dm,
+        importance,
+        nature_route,
+        poids_dt,
+        franchit,
+        routes: nr,
+        portees: portees.into_iter().collect(),
+        voies: nv,
+        toponyme: c.toponyme.clone(),
+    })
+}
+
+/// Ponts rangés par tile, et leurs statistiques (tiles du département seulement).
+fn ranger_ponts(m: &Monde, ponts_v: Vec<Option<Pont>>) -> (Vec<Vec<Pont>>, BTreeMap<String, u64>) {
     let mut ponts: Vec<Vec<Pont>> = (0..m.n()).map(|_| Vec::new()).collect();
     let mut st: BTreeMap<String, u64> = BTreeMap::new();
     for p in ponts_v.into_iter().flatten() {
@@ -572,7 +599,11 @@ pub fn repartir(d: &Donnees, m: &Monde, pop_points: &[(f64, f64, u32)]) -> Repar
         }
         ponts[i].push(p);
     }
-    // Tronçons sur ouvrage sans pont associé.
+    (ponts, st)
+}
+
+/// Statistiques des tronçons (tiles du département), dont ceux sur ouvrage sans pont associé.
+fn compter_troncons(d: &Donnees, m: &Monde, routes: &[Vec<Morceau>], st: &mut BTreeMap<String, u64>) {
     for (i, rs) in routes.iter().enumerate() {
         if !m.propre[i] {
             continue;
@@ -592,27 +623,6 @@ pub fn repartir(d: &Donnees, m: &Monde, pop_points: &[(f64, f64, u32)]) -> Repar
                 }
             }
         }
-    }
-    Repartition {
-        bat_r,
-        bat_p,
-        bat_hors,
-        routes,
-        voies,
-        routes_r,
-        murs,
-        veg,
-        haies,
-        eaux_s,
-        eaux_l,
-        estran,
-        communes,
-        lieux: lieux_r,
-        ponts,
-        points_pop,
-        longueur_routes_src: ls,
-        longueur_routes_morceaux: lm,
-        ponts_stats: st,
     }
 }
 
@@ -776,28 +786,115 @@ pub fn passe1(
     let (x0, y0) = (t.x0(), t.y0());
     let (cx, cy) = t.centre();
     let w1 = Fenetre::tile(x0, y0, 1.0);
-    let w2 = Fenetre::tile(x0, y0, 2.0);
+    let ct = Cadre { i, d, r, x0, y0, cx, cy, w2: Fenetre::tile(x0, y0, 2.0) };
 
     // Bâti à 1 m.
     let t0 = Instant::now();
-    let mut bati1 = Bitmap::new(1000);
-    for &k in &r.bat_r[i] {
-        for poly in &d.batiments[k as usize].polys {
-            raster::polygone(w1, poly, |a, b| bati1.set(a, b));
-        }
-    }
+    let bati1 = bati_1m(&ct, w1);
     let part_bati = bati1.compte() as f64 / 1e6;
     chrono[0] = ms(t0);
 
     // Franchissable à 2 m : majorité, moins les murs.
     let t0 = Instant::now();
+    let (mut franch, murs_cases) = franchissable(&ct, bati1, p.murs);
+    chrono[1] = ms(t0);
+
+    // Communes à 2 m : indice dans la liste des communes, u16::MAX = mer.
+    let t0 = Instant::now();
+    let comm = communes_2m(&ct);
+    let (mer, cases_mer, cases_hors) = mer_et_etranger(&comm, etranger, &mut franch);
+    let fr = fragments(&ct, &comm, hab_bat);
+    let adj = adjacence(&comm, codes);
+    let cc = |k: u16| if k == u16::MAX { u32::MAX } else { codes[k as usize] };
+    let comm_bords = [
+        (0..500).map(|b| cc(comm[b * 500])).collect(),
+        (0..500).map(|b| cc(comm[b * 500 + 499])).collect(),
+        (0..500).map(|a| cc(comm[a])).collect(),
+        (0..500).map(|a| cc(comm[499 * 500 + a])).collect(),
+    ];
+    chrono[2] = ms(t0);
+
+    // Occupation du sol à 2 m.
+    let t0 = Instant::now();
+    let occ = occupation(&ct, &comm, etranger);
+    chrono[3] = ms(t0);
+
+    // Composantes de la zone (passe 1).
+    let t0 = Instant::now();
+    let (resume, rues) = composantes(&ct, &franch, &mer);
+    chrono[4] = ms(t0);
+
+    // Encodage des couches.
+    let t0 = Instant::now();
+    let mut sections = Vec::new();
+    sections.extend(enc_reseau(&ct, p.niveau)?);
+    if !r.ponts[i].is_empty() {
+        sections.push(enc_ponts(&ct, p.niveau)?);
+    }
+    sections.push(tuile::compresser(Sec::Occupation, &occ, p.niveau)?);
+    sections.push(enc_communes(&comm, &fr, &mer, cases_hors, codes, p.niveau)?);
+    sections.extend(enc_lieux(&ct, p.niveau)?);
+    chrono[5] = ms(t0);
+    Ok(P1 {
+        franch,
+        mer,
+        resume,
+        sections,
+        nb_bat: r.bat_p[i].len() as u32,
+        part_bati,
+        cases_mer,
+        cases_hors,
+        rues,
+        habitants: fr.habitants,
+        hab_points: fr.hab_points,
+        fragments: fr.liste.iter().enumerate().map(|(k, c)| (codes[*c as usize], fr.frag[c], fr.hab[k])).collect(),
+        plus_grand: fr.plus_grand.into_iter().map(|(c, v)| (codes[c as usize], v.0, v.1, v.2)).collect(),
+        adj,
+        comm_bords,
+        murs_cases,
+        ms: chrono,
+    })
+}
+
+/// Ce que les étapes de la passe 1 lisent d'une tile : son indice, les données, la
+/// répartition, son coin, son centre et sa fenêtre à 2 m.
+struct Cadre<'a> {
+    i: usize,
+    d: &'a Donnees,
+    r: &'a Repartition,
+    x0: f64,
+    y0: f64,
+    cx: f64,
+    cy: f64,
+    w2: Fenetre,
+}
+
+/// La case de 100 m de la case de 2 m `k` est-elle hors commune et à l'étranger ?
+fn dehors(etranger: &[bool; 100], k: usize) -> bool {
+    etranger[k / 500 / 50 * 10 + k % 500 / 50]
+}
+
+/// Bâti à 1 m : les bâtiments à rastériser de la tile.
+fn bati_1m(ct: &Cadre, w1: Fenetre) -> Bitmap {
+    let mut bati1 = Bitmap::new(1000);
+    for &k in &ct.r.bat_r[ct.i] {
+        for poly in &ct.d.batiments[k as usize].polys {
+            raster::polygone(w1, poly, |a, b| bati1.set(a, b));
+        }
+    }
+    bati1
+}
+
+/// Franchissable à 2 m : majorité du non-bâti à 1 m, moins les murs (si demandé) ; et le
+/// nombre de cases ôtées par les murs.
+fn franchissable(ct: &Cadre, bati1: Bitmap, murs: bool) -> (Bitmap, usize) {
     let mut franch = raster::majorite_2m(&bati1);
     let mut murs_cases = 0;
-    if p.murs {
-        for &k in &r.murs[i] {
-            if let Geom::Lignes(ls) = &d.constructions[k as usize].geom {
+    if murs {
+        for &k in &ct.r.murs[ct.i] {
+            if let Geom::Lignes(ls) = &ct.d.constructions[k as usize].geom {
                 for l in ls {
-                    raster::ligne(w2, l, 1.5, |a, b| {
+                    raster::ligne(ct.w2, l, 1.5, |a, b| {
                         if franch.get(a, b) {
                             franch.clear(a, b);
                             murs_cases += 1;
@@ -808,33 +905,59 @@ pub fn passe1(
         }
     }
     drop(bati1);
-    chrono[1] = ms(t0);
+    (franch, murs_cases)
+}
 
-    // Communes à 2 m : indice dans la liste des communes, u16::MAX = mer.
-    let t0 = Instant::now();
+/// Communes à 2 m : indice dans la liste des communes, u16::MAX = mer.
+fn communes_2m(ct: &Cadre) -> Vec<u16> {
     let mut comm = vec![u16::MAX; 250_000];
-    for &k in &r.communes[i] {
-        for poly in &d.communes[k as usize].polys {
-            raster::polygone(w2, poly, |a, b| comm[b * 500 + a] = k as u16);
+    for &k in &ct.r.communes[ct.i] {
+        for poly in &ct.d.communes[k as usize].polys {
+            raster::polygone(ct.w2, poly, |a, b| comm[b * 500 + a] = k as u16);
         }
     }
+    comm
+}
+
+/// Cases hors commune : la mer (masque), le nombre de cases en mer et hors commune ; celles
+/// à l'étranger ne sont pas franchissables.
+fn mer_et_etranger(comm: &[u16], etranger: &[bool; 100], franch: &mut Bitmap) -> (Bitmap, usize, usize) {
     let mut mer = Bitmap::new(500);
     let (mut cases_mer, mut cases_hors) = (0, 0);
-    let dehors = |k: usize| etranger[k / 500 / 50 * 10 + k % 500 / 50];
     for (k, &c) in comm.iter().enumerate().take(250_000) {
         if c == u16::MAX {
             mer.set(k % 500, k / 500);
             cases_hors += 1;
-            if dehors(k) {
+            if dehors(etranger, k) {
                 franch.clear(k % 500, k / 500);
             } else {
                 cases_mer += 1;
             }
         }
     }
-    // Fragments : communes présentes, par nombre de cases.
+    (mer, cases_mer, cases_hors)
+}
+
+/// Fragments de communes d'une tile et leurs habitants.
+struct Fragments {
+    /// Communes présentes (indice dans la liste des communes) → nombre de cases.
+    frag: BTreeMap<u16, u32>,
+    /// Les mêmes communes, dans l'ordre : la position est l'indice local du fragment.
+    liste: Vec<u16>,
+    /// Habitants par fragment.
+    hab: Vec<u32>,
+    habitants: u32,
+    hab_points: u32,
+    /// Par commune : le plus grand bâtiment possédé (emprise, identifiant, indice).
+    plus_grand: BTreeMap<u16, (f64, u64, usize)>,
+}
+
+/// Fragments : communes présentes, par nombre de cases ; habitants des bâtiments possédés et
+/// des points de population, chacun au fragment de sa case.
+fn fragments(ct: &Cadre, comm: &[u16], hab_bat: &HashMap<usize, u32>) -> Fragments {
+    let (x0, y0) = (ct.x0, ct.y0);
     let mut frag: BTreeMap<u16, u32> = BTreeMap::new();
-    for &c in &comm {
+    for &c in comm {
         if c != u16::MAX {
             *frag.entry(c).or_default() += 1;
         }
@@ -856,8 +979,8 @@ pub fn passe1(
     };
     let mut habitants = 0u32;
     let mut plus_grand: BTreeMap<u16, (f64, u64, usize)> = BTreeMap::new();
-    for &k in &r.bat_p[i] {
-        let b = &d.batiments[k as usize];
+    for &k in &ct.r.bat_p[ct.i] {
+        let b = &ct.d.batiments[k as usize];
         let f = fragment_de(b.cx, b.cy);
         if let Some(f) = f {
             if let Some(&h) = hab_bat.get(&(k as usize)) {
@@ -872,14 +995,18 @@ pub fn passe1(
         }
     }
     let mut hab_points = 0u32;
-    for &(x, y, n) in &r.points_pop[i] {
+    for &(x, y, n) in &ct.r.points_pop[ct.i] {
         if let Some(f) = fragment_de(x, y) {
             hab_frag[f] += n;
             habitants += n;
             hab_points += n;
         }
     }
-    // Adjacence des communes (cases voisines de communes différentes).
+    Fragments { frag, liste: frag_l, hab: hab_frag, habitants, hab_points, plus_grand }
+}
+
+/// Adjacence des communes (cases voisines de communes différentes), en codes INSEE.
+fn adjacence(comm: &[u16], codes: &[u32]) -> BTreeSet<(u32, u32)> {
     let mut adj = BTreeSet::new();
     for b in 0..500 {
         for a in 0..500 {
@@ -899,25 +1026,20 @@ pub fn passe1(
             }
         }
     }
-    let cc = |k: u16| if k == u16::MAX { u32::MAX } else { codes[k as usize] };
-    let comm_bords = [
-        (0..500).map(|b| cc(comm[b * 500])).collect(),
-        (0..500).map(|b| cc(comm[b * 500 + 499])).collect(),
-        (0..500).map(|a| cc(comm[a])).collect(),
-        (0..500).map(|a| cc(comm[499 * 500 + a])).collect(),
-    ];
-    chrono[2] = ms(t0);
+    adj
+}
 
-    // Occupation du sol à 2 m.
-    let t0 = Instant::now();
+/// Occupation du sol à 2 m : végétation, haies, eaux, estran ; hors commune, mer ou étranger.
+fn occupation(ct: &Cadre, comm: &[u16], etranger: &[bool; 100]) -> Vec<u8> {
+    let (d, i, w2) = (ct.d, ct.i, ct.w2);
     let mut occ = vec![0u8; 250_000];
-    for &k in &r.veg[i] {
+    for &k in &ct.r.veg[i] {
         let v = &d.vegetation[k as usize];
         for poly in &v.polys {
             raster::polygone(w2, poly, |a, b| occ[b * 500 + a] = (occ[b * 500 + a] & 0xF0) | v.classe);
         }
     }
-    for &k in &r.haies[i] {
+    for &k in &ct.r.haies[i] {
         let h = &d.haies[k as usize];
         raster::ligne(w2, &h.ligne, h.demi.max(1.0), |a, b| {
             if occ[b * 500 + a] & 0x0F == 0 {
@@ -925,41 +1047,44 @@ pub fn passe1(
             }
         });
     }
-    for &k in &r.eaux_s[i] {
+    for &k in &ct.r.eaux_s[i] {
         let e = &d.eaux_surf[k as usize];
         let bit = if e.classe == 2 { OCC_SALEE } else { OCC_EAU };
         for poly in &e.polys {
             raster::polygone(w2, poly, |a, b| occ[b * 500 + a] |= bit);
         }
     }
-    for &k in &r.eaux_l[i] {
+    for &k in &ct.r.eaux_l[i] {
         let e = &d.eaux_lin[k as usize];
         raster::ligne(w2, &e.ligne, e.demi.max(1.0), |a, b| occ[b * 500 + a] |= OCC_EAU);
     }
-    for &k in &r.estran[i] {
+    for &k in &ct.r.estran[i] {
         for poly in &d.estran[k as usize].polys {
             raster::polygone(w2, poly, |a, b| occ[b * 500 + a] |= OCC_ESTRAN);
         }
     }
     for k in 0..250_000 {
         if comm[k] == u16::MAX {
-            occ[k] = if dehors(k) { OCC_ETRANGER } else { occ[k] | OCC_MER };
+            occ[k] = if dehors(etranger, k) { OCC_ETRANGER } else { occ[k] | OCC_MER };
         }
     }
-    chrono[3] = ms(t0);
+    occ
+}
 
-    // Composantes de la zone (passe 1).
-    let t0 = Instant::now();
+/// Composantes de la zone (passe 1) : franchissable hors mer, résumé par rapport aux routes ;
+/// et les rues (routes au sol de nature ≤ 6), pour les portes.
+fn composantes(ct: &Cadre, franch: &Bitmap, mer: &Bitmap) -> (zone::Resume, Bitmap) {
+    let (d, w2) = (ct.d, ct.w2);
     let mut cand = franch.clone();
     for (m1, m2) in cand.mots.iter_mut().zip(&mer.mots) {
         *m1 &= !m2;
     }
     let mut routes2 = Bitmap::new(500);
-    for &k in &r.routes_r[i] {
+    for &k in &ct.r.routes_r[ct.i] {
         raster::ligne(w2, &d.routes[k as usize].ligne, 1.5, |a, b| routes2.set(a, b));
     }
     let mut rues = Bitmap::new(500);
-    for &k in &r.routes_r[i] {
+    for &k in &ct.r.routes_r[ct.i] {
         let ro = &d.routes[k as usize];
         if ro.nature <= 6 && ro.pos_sol == 0 {
             raster::ligne(w2, &ro.ligne, 1.5, |a, b| rues.set(a, b));
@@ -968,138 +1093,133 @@ pub fn passe1(
     let et = zone::etiqueter(&cand);
     let resume = zone::resumer(&et, &routes2);
     drop(et);
-    chrono[4] = ms(t0);
+    (resume, rues)
+}
 
-    // Encodage des couches.
-    let t0 = Instant::now();
-    let mut sections = Vec::new();
-    // Réseau : routes puis voies ferrées, morceaux triés (identifiant, rang).
-    {
-        let mut e = Ecrivain::default();
-        let mut rs: Vec<&Morceau> = r.routes[i].iter().collect();
-        rs.sort_by_key(|m| (d.routes[m.src as usize].id, m.rang));
-        e.varint(rs.len() as u64);
-        let mut pid = 0u64;
-        for mo in &rs {
-            let ro = &d.routes[mo.src as usize];
-            e.svarint(ro.id as i64 - pid as i64);
-            pid = ro.id;
-            e.varint(mo.rang as u64);
-            e.u8(ro.nature);
-            e.u8(ro.importance);
-            e.u8(ro.pos_sol as u8);
-            e.varint(ro.largeur_dm as u64);
-            e.u8(ro.voies);
-            e.u8(ro.sens);
-            e.u8((ro.acces_vl & 0x3F) | (ro.fictif as u8) << 6 | (ro.urbain as u8) << 7);
-            e.u8(ro.vitesse);
-            e.varint(ro.poids_dt as u64);
-            e.varint(ro.hauteur_dm as u64);
-            e.varint(ro.largeur_r_dm as u64);
-            enc_ligne(&mut e, &mo.pts, cx, cy, ro.pos_sol != 0);
-        }
-        let mut vs: Vec<&Morceau> = r.voies[i].iter().collect();
-        vs.sort_by_key(|m| (d.voies[m.src as usize].id, m.rang));
-        e.varint(vs.len() as u64);
-        let mut pid = 0u64;
-        for mo in &vs {
-            let v = &d.voies[mo.src as usize];
-            e.svarint(v.id as i64 - pid as i64);
-            pid = v.id;
-            e.varint(mo.rang as u64);
-            e.u8(v.nature);
-            e.u8(v.pos_sol as u8);
-            e.u8(v.electrifiee as u8);
-            e.u8(v.voies);
-            enc_ligne(&mut e, &mo.pts, cx, cy, v.pos_sol != 0);
-        }
-        if !rs.is_empty() || !vs.is_empty() {
-            sections.push(tuile::compresser(Sec::Network, &e.buf, p.niveau)?);
-        }
+/// Section réseau : routes puis voies ferrées, morceaux triés (identifiant, rang) ; aucune
+/// si la tile n'en a pas.
+fn enc_reseau(ct: &Cadre, niveau: i32) -> Res<Option<Section>> {
+    let (d, r, i, cx, cy) = (ct.d, ct.r, ct.i, ct.cx, ct.cy);
+    let mut e = Ecrivain::default();
+    let mut rs: Vec<&Morceau> = r.routes[i].iter().collect();
+    rs.sort_by_key(|m| (d.routes[m.src as usize].id, m.rang));
+    e.varint(rs.len() as u64);
+    let mut pid = 0u64;
+    for mo in &rs {
+        let ro = &d.routes[mo.src as usize];
+        e.svarint(ro.id as i64 - pid as i64);
+        pid = ro.id;
+        e.varint(mo.rang as u64);
+        e.u8(ro.nature);
+        e.u8(ro.importance);
+        e.u8(ro.pos_sol as u8);
+        e.varint(ro.largeur_dm as u64);
+        e.u8(ro.voies);
+        e.u8(ro.sens);
+        e.u8((ro.acces_vl & 0x3F) | (ro.fictif as u8) << 6 | (ro.urbain as u8) << 7);
+        e.u8(ro.vitesse);
+        e.varint(ro.poids_dt as u64);
+        e.varint(ro.hauteur_dm as u64);
+        e.varint(ro.largeur_r_dm as u64);
+        enc_ligne(&mut e, &mo.pts, cx, cy, ro.pos_sol != 0);
     }
-    if !r.ponts[i].is_empty() {
-        let mut e = Ecrivain::default();
-        let mut ps: Vec<&Pont> = r.ponts[i].iter().collect();
-        ps.sort_by_key(|p| p.id);
-        e.varint(ps.len() as u64);
-        for po in ps {
-            e.varint(po.id);
-            e.varint((po.longueur * 10.0).round() as u64);
-            e.varint(po.largeur_dm as u64);
-            e.u8(po.importance);
-            e.u8(po.nature_route);
-            e.varint(po.poids_dt as u64);
-            e.u8(po.franchit);
-            e.varint(po.routes as u64);
-            e.varint(po.voies as u64);
-            e.string(&po.toponyme);
-            e.varint(po.portees.len() as u64);
-            let mut pr = 0;
-            for id in &po.portees {
-                e.varint(id - pr);
-                pr = *id;
-            }
-            enc_geom(&mut e, &po.geom, cx, cy);
-        }
-        sections.push(tuile::compresser(Sec::Bridges, &e.buf, p.niveau)?);
+    let mut vs: Vec<&Morceau> = r.voies[i].iter().collect();
+    vs.sort_by_key(|m| (d.voies[m.src as usize].id, m.rang));
+    e.varint(vs.len() as u64);
+    let mut pid = 0u64;
+    for mo in &vs {
+        let v = &d.voies[mo.src as usize];
+        e.svarint(v.id as i64 - pid as i64);
+        pid = v.id;
+        e.varint(mo.rang as u64);
+        e.u8(v.nature);
+        e.u8(v.pos_sol as u8);
+        e.u8(v.electrifiee as u8);
+        e.u8(v.voies);
+        enc_ligne(&mut e, &mo.pts, cx, cy, v.pos_sol != 0);
     }
-    sections.push(tuile::compresser(Sec::Occupation, &occ, p.niveau)?);
-    {
-        let mut e = Ecrivain::default();
-        e.varint(frag_l.len() as u64);
-        for (k, c) in frag_l.iter().enumerate() {
-            e.varint(codes[*c as usize] as u64);
-            e.varint(frag[c] as u64);
-            e.varint(hab_frag[k] as u64);
-        }
-        if frag_l.len() > 1 {
-            // Carte des fragments à 2 m (indice local, 255 = mer).
-            let carte: Vec<u8> = comm
-                .iter()
-                .map(
-                    |&c| if c == u16::MAX { 255 } else { frag_l.iter().position(|&f| f == c).map_or(255, |k| k as u8) },
-                )
-                .collect();
-            e.buf.extend_from_slice(&carte);
-        } else if frag_l.len() == 1 && cases_hors > 0 {
-            e.buf.extend_from_slice(&mer.octets());
-        }
-        sections.push(tuile::compresser(Sec::Communes, &e.buf, p.niveau)?);
+    if !rs.is_empty() || !vs.is_empty() {
+        return Ok(Some(tuile::compresser(Sec::Network, &e.buf, niveau)?));
     }
-    let lieux: Vec<usize> = r.lieux[i].iter().map(|&k| k as usize).collect();
-    if !lieux.is_empty() {
-        let mut e = Ecrivain::default();
-        e.varint(lieux.len() as u64);
-        for k in lieux {
-            let l = &d.lieux[k];
-            e.u8(l.type_);
-            e.varint(l.id);
-            e.string(&l.nom);
-            e.string(&l.detail);
-            enc_geom(&mut e, &l.geom, cx, cy);
+    Ok(None)
+}
+
+/// Section des ponts de la tile, triés par identifiant.
+fn enc_ponts(ct: &Cadre, niveau: i32) -> Res<Section> {
+    let mut e = Ecrivain::default();
+    let mut ps: Vec<&Pont> = ct.r.ponts[ct.i].iter().collect();
+    ps.sort_by_key(|p| p.id);
+    e.varint(ps.len() as u64);
+    for po in ps {
+        e.varint(po.id);
+        e.varint((po.longueur * 10.0).round() as u64);
+        e.varint(po.largeur_dm as u64);
+        e.u8(po.importance);
+        e.u8(po.nature_route);
+        e.varint(po.poids_dt as u64);
+        e.u8(po.franchit);
+        e.varint(po.routes as u64);
+        e.varint(po.voies as u64);
+        e.string(&po.toponyme);
+        e.varint(po.portees.len() as u64);
+        let mut pr = 0;
+        for id in &po.portees {
+            e.varint(id - pr);
+            pr = *id;
         }
-        sections.push(tuile::compresser(Sec::Places, &e.buf, p.niveau)?);
+        enc_geom(&mut e, &po.geom, ct.cx, ct.cy);
     }
-    chrono[5] = ms(t0);
-    Ok(P1 {
-        franch,
-        mer,
-        resume,
-        sections,
-        nb_bat: r.bat_p[i].len() as u32,
-        part_bati,
-        cases_mer,
-        cases_hors,
-        rues,
-        habitants,
-        hab_points,
-        fragments: frag_l.iter().enumerate().map(|(k, c)| (codes[*c as usize], frag[c], hab_frag[k])).collect(),
-        plus_grand: plus_grand.into_iter().map(|(c, v)| (codes[c as usize], v.0, v.1, v.2)).collect(),
-        adj,
-        comm_bords,
-        murs_cases,
-        ms: chrono,
-    })
+    tuile::compresser(Sec::Bridges, &e.buf, niveau)
+}
+
+/// Section des communes : fragments (code, cases, habitants), puis la carte des fragments à
+/// 2 m s'il y en a plusieurs, ou le masque de la mer s'il n'y en a qu'un, bordé de mer.
+fn enc_communes(
+    comm: &[u16],
+    fr: &Fragments,
+    mer: &Bitmap,
+    cases_hors: usize,
+    codes: &[u32],
+    niveau: i32,
+) -> Res<Section> {
+    let frag_l = &fr.liste;
+    let mut e = Ecrivain::default();
+    e.varint(frag_l.len() as u64);
+    for (k, c) in frag_l.iter().enumerate() {
+        e.varint(codes[*c as usize] as u64);
+        e.varint(fr.frag[c] as u64);
+        e.varint(fr.hab[k] as u64);
+    }
+    if frag_l.len() > 1 {
+        // Carte des fragments à 2 m (indice local, 255 = mer).
+        let carte: Vec<u8> = comm
+            .iter()
+            .map(|&c| if c == u16::MAX { 255 } else { frag_l.iter().position(|&f| f == c).map_or(255, |k| k as u8) })
+            .collect();
+        e.buf.extend_from_slice(&carte);
+    } else if frag_l.len() == 1 && cases_hors > 0 {
+        e.buf.extend_from_slice(&mer.octets());
+    }
+    tuile::compresser(Sec::Communes, &e.buf, niveau)
+}
+
+/// Section des lieux de la tile ; aucune si elle n'en a pas.
+fn enc_lieux(ct: &Cadre, niveau: i32) -> Res<Option<Section>> {
+    let lieux: Vec<usize> = ct.r.lieux[ct.i].iter().map(|&k| k as usize).collect();
+    if lieux.is_empty() {
+        return Ok(None);
+    }
+    let mut e = Ecrivain::default();
+    e.varint(lieux.len() as u64);
+    for k in lieux {
+        let l = &ct.d.lieux[k];
+        e.u8(l.type_);
+        e.varint(l.id);
+        e.string(&l.nom);
+        e.string(&l.detail);
+        enc_geom(&mut e, &l.geom, ct.cx, ct.cy);
+    }
+    Ok(Some(tuile::compresser(Sec::Places, &e.buf, niveau)?))
 }
 
 // ------------------------------------------------------------ 7. Fusion
@@ -1390,37 +1510,21 @@ pub fn passe2(
     })
 }
 
-// ------------------------------------------------------------ Classement
-
-/// Type de tile pour l'extrapolation : par habitants, la mer à part.
-pub fn type_tile(terre: bool, mer: bool, habitants: u32, part_bati: f64) -> &'static str {
-    if !terre {
-        return "mer";
-    }
-    let base = match habitants {
-        0 => "vide",
-        1..=99 => "rural",
-        100..=999 => "bourg",
-        1000..=4999 => "urbain",
-        _ => "dense",
-    };
-    if mer && base == "vide" && part_bati < 0.001 {
-        return "cote";
-    }
-    base
-}
-
-pub fn classe_hab(h: f64) -> &'static str {
-    match h as u64 {
-        0 => "vide",
-        1..=99 => "rural",
-        100..=999 => "bourg",
-        1000..=4999 => "urbain",
-        _ => "dense",
-    }
-}
-
 // ------------------------------------------------------------ Exécution complète
+
+/// Population répartie sur les bâtiments et les points, et carreaux INSEE lus (dans la
+/// zone, dans le fichier ; zéro sans carreaux).
+pub struct Population {
+    pub rep: Option<crate::population::Repartition>,
+    pub carreaux_lus: usize,
+    pub carreaux_total: usize,
+}
+
+/// Paquets écrits : leur nombre et leur taille totale.
+pub struct PaquetsEcrits {
+    pub nombre: usize,
+    pub octets: u64,
+}
 
 pub fn executer(p: &Params) -> Res<()> {
     let mut et = Etapes::new();
@@ -1430,39 +1534,9 @@ pub fn executer(p: &Params) -> Res<()> {
     std::fs::create_dir_all(&dossier_paquets)?;
 
     // 1. Lecture.
-    let mut d = objets::lire(&p.gpkg)?;
-    let mut cotes = Vec::new();
-    if let Some(n) = &p.national {
-        // Communes de la référence nationale : celles du département et des
-        // alentours (assez loin pour attribuer les tiles de mer).
-        let n = crate::national::lire(n)?;
-        let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
-        for c in n.communes.iter().filter(|c| c.dept == p.dept) {
-            let x = bbox_polys(&c.polys);
-            b = [b[0].min(x[0]), b[1].min(x[1]), b[2].max(x[2]), b[3].max(x[3])];
-        }
-        let mg = 2.0 * p.mer_km * 1000.0 + 4000.0;
-        let pres = |x: [f64; 4]| x[0] < b[2] + mg && x[2] > b[0] - mg && x[1] < b[3] + mg && x[3] > b[1] - mg;
-        d.communes = n.communes.into_iter().filter(|c| pres(bbox_polys(&c.polys))).collect();
-        cotes = n.cotes.into_iter().filter(|l| pres(bbox_ligne(l))).collect();
-        if !d.communes.iter().any(|c| c.dept == p.dept) {
-            return Err(format!("département {} absent de la référence nationale", p.dept).into());
-        }
-    }
+    let (d, cotes) = lire_entrees(p)?;
     et.fin("lecture");
-    eprintln!(
-        "  {} bâtiments ({} écartés), {} routes, {} voies, {} constructions, {} végétation, {} haies, {} eaux, {} communes, {} lieux",
-        d.batiments.len(),
-        d.bat_ecartes,
-        d.routes.len(),
-        d.voies.len(),
-        d.constructions.len(),
-        d.vegetation.len(),
-        d.haies.len(),
-        d.eaux_surf.len() + d.eaux_lin.len(),
-        d.communes.len(),
-        d.lieux.len()
-    );
+    annoncer_lecture(&d);
 
     // 2. Inventaire.
     let m = inventaire(&d, &cotes, p)?;
@@ -1471,40 +1545,13 @@ pub fn executer(p: &Params) -> Res<()> {
     eprintln!("  {} tiles du département, {} de halo", nprop, m.n() - nprop);
 
     // 3. Population.
-    let conv = Laea2L93::new();
-    let (rep_pop, carreaux_lus, carreaux_total) = match &p.insee200 {
-        Some(c) => {
-            let (Some(premiere), Some(derniere)) = (m.tiles.first(), m.tiles.last()) else {
-                return Err("aucune tile à produire".into());
-            };
-            let (xa, ya) = (premiere.x0(), m.tiles.iter().map(|t| t.y0()).fold(f64::MAX, f64::min));
-            let (xb, yb) = (derniere.x0() + 1000.0, m.tiles.iter().map(|t| t.y0()).fold(f64::MIN, f64::max) + 1000.0);
-            let mut bl = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
-            for (x, y) in [(xa, ya), (xa, yb), (xb, ya), (xb, yb)] {
-                let (lat, lon) = conv.l93.inverse(x, y);
-                let (e, n) = conv.laea.avant(lat, lon);
-                bl = [bl[0].min(e), bl[1].min(n), bl[2].max(e), bl[3].max(n)];
-            }
-            let (car, total) =
-                crate::population::lire_200m(c, [bl[0] - 2000.0, bl[1] - 2000.0, bl[2] + 2000.0, bl[3] + 2000.0])?;
-            let n = car.len();
-            (Some(crate::population::repartir(&car, &d.batiments, Some(&conv))), n, total)
-        }
-        None => match &p.insee1k {
-            Some(c) => {
-                let car = crate::population::lire_1km(c)?;
-                let n = car.len();
-                (Some(crate::population::repartir(&car, &d.batiments, None)), n, n)
-            }
-            None => (Some(crate::population::par_commune(&d.communes, &p.dept, &d.batiments)), 0, 0),
-        },
-    };
+    let pop = repartir_population(p, &d, &m)?;
     et.fin("population");
     let vide = HashMap::new();
-    let hab_bat = rep_pop.as_ref().map(|r| &r.par_bat).unwrap_or(&vide);
+    let hab_bat = pop.rep.as_ref().map(|r| &r.par_bat).unwrap_or(&vide);
 
     // 4. Répartition.
-    let r = repartir(&d, &m, rep_pop.as_ref().map(|r| r.points.as_slice()).unwrap_or(&[]));
+    let r = repartir(&d, &m, pop.rep.as_ref().map(|r| r.points.as_slice()).unwrap_or(&[]));
     let codes: Vec<u32> = d.communes.iter().map(|c| code_num(&c.code)).collect();
     let mairies = mairies(&d, &m, &r);
     et.fin("repartition");
@@ -1544,14 +1591,8 @@ pub fn executer(p: &Params) -> Res<()> {
         100.0 * fu.cases_accessibles as f64 / fu.cases_candidates.max(1) as f64
     );
 
-    // 8. Passe 2 (tiles du département seulement). L'union-find est
-    // compressée au préalable (chaque nœud pointe sur sa racine) et partagée
-    // en lecture seule.
-    let mut uf = zone::UnionFind { p: fu.uf.p.clone() };
-    for k in 0..uf.p.len() as u32 {
-        uf.trouver(k);
-    }
-    let racines = uf.p.clone();
+    // 8. Passe 2 (tiles du département seulement).
+    let racines = racines(&fu);
     let z2: Vec<Zone2> = p1.par_iter().enumerate().map(|(i, x)| passe2_zone(i, x, &fu, &racines, p)).collect();
     et.fin("passe2-zone");
     let secs: Vec<Vec<Section>> = p1.iter_mut().map(|x| std::mem::take(&mut x.sections)).collect();
@@ -1563,7 +1604,134 @@ pub fn executer(p: &Params) -> Res<()> {
     drop(z2);
     et.fin("passe2");
 
-    // 9. Écriture des paquets.
+    // 9. Écriture des paquets, puis du fichier global des communes, haché avec eux.
+    let (paquets, mut h) = ecrire_paquets(&m, &sorties, &dossier_paquets)?;
+    let communes = rapports::communes(p, &d, &m, &p1, &mairies)?;
+    h.update(&communes.bin);
+    let empreinte = h.finalize();
+    et.fin("ecriture");
+
+    // ------------------------------------------------ Rapports
+    let total_s = et.t0.elapsed().as_secs_f64();
+    let rss = crate::mesure::rss_max_mo();
+    eprintln!(
+        "total {:.1} s, mémoire max {:.0} Mo, paquets {:.1} Mo, empreinte {}",
+        total_s,
+        rss,
+        paquets.octets as f64 / 1e6,
+        empreinte.to_hex()
+    );
+    rapports::ecrire(&rapports::Bilan {
+        p,
+        d: &d,
+        m: &m,
+        r: &r,
+        pop: &pop,
+        dep: &dep,
+        rel: &rel,
+        p1: &p1,
+        fu: &fu,
+        sorties: &sorties,
+        paquets: &paquets,
+        communes: &communes,
+        et: &et,
+        empreinte: &empreinte,
+        nprop,
+        total_s,
+        rss,
+    })
+}
+
+/// Étape de lecture : la BD TOPO ; avec la référence nationale, ses communes proches
+/// remplacent celles de la BD TOPO, et ses côtes proches sont gardées.
+fn lire_entrees(p: &Params) -> Res<(Donnees, Vec<Ligne>)> {
+    let mut d = objets::lire(&p.gpkg)?;
+    let mut cotes = Vec::new();
+    if let Some(n) = &p.national {
+        // Communes de la référence nationale : celles du département et des
+        // alentours (assez loin pour attribuer les tiles de mer).
+        let n = crate::national::lire(n)?;
+        let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+        for c in n.communes.iter().filter(|c| c.dept == p.dept) {
+            let x = bbox_polys(&c.polys);
+            b = [b[0].min(x[0]), b[1].min(x[1]), b[2].max(x[2]), b[3].max(x[3])];
+        }
+        let mg = 2.0 * p.mer_km * 1000.0 + 4000.0;
+        let pres = |x: [f64; 4]| x[0] < b[2] + mg && x[2] > b[0] - mg && x[1] < b[3] + mg && x[3] > b[1] - mg;
+        d.communes = n.communes.into_iter().filter(|c| pres(bbox_polys(&c.polys))).collect();
+        cotes = n.cotes.into_iter().filter(|l| pres(bbox_ligne(l))).collect();
+        if !d.communes.iter().any(|c| c.dept == p.dept) {
+            return Err(format!("département {} absent de la référence nationale", p.dept).into());
+        }
+    }
+    Ok((d, cotes))
+}
+
+/// Nombre d'objets lus, par couche.
+fn annoncer_lecture(d: &Donnees) {
+    eprintln!(
+        "  {} bâtiments ({} écartés), {} routes, {} voies, {} constructions, {} végétation, {} haies, {} eaux, {} communes, {} lieux",
+        d.batiments.len(),
+        d.bat_ecartes,
+        d.routes.len(),
+        d.voies.len(),
+        d.constructions.len(),
+        d.vegetation.len(),
+        d.haies.len(),
+        d.eaux_surf.len() + d.eaux_lin.len(),
+        d.communes.len(),
+        d.lieux.len()
+    );
+}
+
+/// Étape de la population : carreaux INSEE de 200 m (lus dans la boîte des tiles, en
+/// LAEA, avec 2 km de marge), sinon de 1 km, répartis sur les bâtiments ; sans carreaux,
+/// population communale de la BD TOPO.
+fn repartir_population(p: &Params, d: &Donnees, m: &Monde) -> Res<Population> {
+    let conv = Laea2L93::new();
+    let (rep_pop, carreaux_lus, carreaux_total) = match &p.insee200 {
+        Some(c) => {
+            let (Some(premiere), Some(derniere)) = (m.tiles.first(), m.tiles.last()) else {
+                return Err("aucune tile à produire".into());
+            };
+            let (xa, ya) = (premiere.x0(), m.tiles.iter().map(|t| t.y0()).fold(f64::MAX, f64::min));
+            let (xb, yb) = (derniere.x0() + 1000.0, m.tiles.iter().map(|t| t.y0()).fold(f64::MIN, f64::max) + 1000.0);
+            let mut bl = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+            for (x, y) in [(xa, ya), (xa, yb), (xb, ya), (xb, yb)] {
+                let (lat, lon) = conv.l93.inverse(x, y);
+                let (e, n) = conv.laea.avant(lat, lon);
+                bl = [bl[0].min(e), bl[1].min(n), bl[2].max(e), bl[3].max(n)];
+            }
+            let (car, total) =
+                crate::population::lire_200m(c, [bl[0] - 2000.0, bl[1] - 2000.0, bl[2] + 2000.0, bl[3] + 2000.0])?;
+            let n = car.len();
+            (Some(crate::population::repartir(&car, &d.batiments, Some(&conv))), n, total)
+        }
+        None => match &p.insee1k {
+            Some(c) => {
+                let car = crate::population::lire_1km(c)?;
+                let n = car.len();
+                (Some(crate::population::repartir(&car, &d.batiments, None)), n, n)
+            }
+            None => (Some(crate::population::par_commune(&d.communes, &p.dept, &d.batiments)), 0, 0),
+        },
+    };
+    Ok(Population { rep: rep_pop, carreaux_lus, carreaux_total })
+}
+
+/// Racine de chaque composante de la zone : l'union-find est compressée au préalable
+/// (chaque nœud pointe sur sa racine), pour être partagée en lecture seule par la passe 2.
+fn racines(fu: &Fusion) -> Vec<u32> {
+    let mut uf = zone::UnionFind { p: fu.uf.p.clone() };
+    for k in 0..uf.p.len() as u32 {
+        uf.trouver(k);
+    }
+    uf.p.clone()
+}
+
+/// Écriture des paquets (tiles regroupées par bloc, triées par ligne) ; renvoie aussi le
+/// hachage des tiles en ordre de tile, que le fichier des communes complète.
+fn ecrire_paquets(m: &Monde, sorties: &[Option<Sortie>], dossier: &Path) -> Res<(PaquetsEcrits, blake3::Hasher)> {
     let mut blocs: BTreeMap<(i32, i32), Vec<(TileId, usize)>> = BTreeMap::new();
     for (i, t) in m.tiles.iter().enumerate() {
         if sorties[i].is_some() {
@@ -1578,7 +1746,7 @@ pub fn executer(p: &Params) -> Res<()> {
         v.sort_by_key(|(t, _)| (t.iy, t.ix));
         let pq = tuile::paquet(&v);
         taille_paquets += pq.len() as u64;
-        std::fs::write(dossier_paquets.join(format!("bloc_x{bx}_y{by}.p07")), &pq)?;
+        std::fs::write(dossier.join(format!("bloc_x{bx}_y{by}.p07")), &pq)?;
         for (t, b) in v {
             empreintes.push((t, blake3::hash(b)));
         }
@@ -1590,337 +1758,5 @@ pub fn executer(p: &Params) -> Res<()> {
         h.update(&t.iy.to_le_bytes());
         h.update(e.as_bytes());
     }
-    // Fichier global des communes : code, nom, population, mairie, voisines.
-    let mut adj: BTreeSet<(u32, u32)> = BTreeSet::new();
-    let mut plus_grand: BTreeMap<u32, (f64, u64)> = BTreeMap::new();
-    for (i, x) in p1.iter().enumerate() {
-        adj.extend(x.adj.iter().copied());
-        for &(c, e, id, _) in &x.plus_grand {
-            let v = plus_grand.entry(c).or_insert((0.0, 0));
-            if (e, u64::MAX - id) > (v.0, u64::MAX - v.1) {
-                *v = (e, id);
-            }
-        }
-        let t = m.tiles[i];
-        for (dx, dy, a, b) in [(1, 0, 1usize, 0usize), (0, 1, 3, 2)] {
-            if let Some(&nb) = m.pos.get(&TileId { ix: t.ix + dx, iy: t.iy + dy }) {
-                for k in 0..500 {
-                    let (u, v) = (x.comm_bords[a][k], p1[nb].comm_bords[b][k]);
-                    if u != u32::MAX && v != u32::MAX && u != v {
-                        adj.insert((u.min(v), u.max(v)));
-                    }
-                }
-            }
-        }
-    }
-    let mut fc = std::fs::File::create(p.sortie.join("communes.csv"))?;
-    writeln!(fc, "code,nom,departement,population_bdtopo,habitants_insee,mairie,batiment_mairie,voisines")?;
-    let mut hab_commune: BTreeMap<u32, u64> = BTreeMap::new();
-    for (i, x) in p1.iter().enumerate() {
-        if m.propre[i] {
-            for &(c, _, h) in &x.fragments {
-                *hab_commune.entry(c).or_default() += h as u64;
-            }
-        }
-    }
-    let mut st_mairies = [0usize; 3];
-    let mut blob = Ecrivain::default();
-    let communes_dept: Vec<&objets::Commune> = d.communes.iter().filter(|c| c.dept == p.dept).collect();
-    blob.varint(communes_dept.len() as u64);
-    for c in &communes_dept {
-        let cn = code_num(&c.code);
-        let voisines: Vec<u32> = adj
-            .iter()
-            .filter_map(|&(a, b)| {
-                if a == cn {
-                    Some(b)
-                } else if b == cn {
-                    Some(a)
-                } else {
-                    None
-                }
-            })
-            .collect();
-        let (mairie, bat) = match mairies.get(&c.code) {
-            Some((_id, Some(b))) => {
-                st_mairies[0] += 1;
-                ("mairie".to_string(), d.batiments[*b].id)
-            }
-            Some((_, None)) => {
-                st_mairies[1] += 1;
-                ("mairie_sans_batiment".to_string(), plus_grand.get(&cn).map(|v| v.1).unwrap_or(0))
-            }
-            None => {
-                st_mairies[2] += 1;
-                ("plus_grand_batiment".to_string(), plus_grand.get(&cn).map(|v| v.1).unwrap_or(0))
-            }
-        };
-        writeln!(
-            fc,
-            "{},\"{}\",{},{},{},{},{},{}",
-            c.code,
-            c.nom,
-            c.dept,
-            c.population,
-            hab_commune.get(&cn).copied().unwrap_or(0),
-            mairie,
-            bat,
-            voisines.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(" ")
-        )?;
-        blob.varint(cn as u64);
-        blob.string(&c.nom);
-        blob.varint(bat);
-        blob.varint(voisines.len() as u64);
-        for v in voisines {
-            blob.varint(v as u64);
-        }
-    }
-    let communes_bin = crate::zst(&blob.buf, p.niveau)?;
-    std::fs::write(p.sortie.join("communes.bin"), &communes_bin)?;
-    h.update(&communes_bin);
-    let empreinte = h.finalize();
-    et.fin("ecriture");
-
-    // ------------------------------------------------ Rapports
-    let total_s = et.t0.elapsed().as_secs_f64();
-    let rss = crate::mesure::rss_max_mo();
-    eprintln!(
-        "total {:.1} s, mémoire max {:.0} Mo, paquets {:.1} Mo, empreinte {}",
-        total_s,
-        rss,
-        taille_paquets as f64 / 1e6,
-        empreinte.to_hex()
-    );
-
-    // tiles.csv
-    let mut ft = std::fs::File::create(p.sortie.join("tiles.csv"))?;
-    let noms: Vec<&str> = Sec::ALL.iter().map(|s| s.name()).collect();
-    write!(
-        ft,
-        "ix,iy,type,terre,mer,part_bati,nb_bat,habitants,fragments,dist_cote_km,murs_cases,cours,cours_percees,cases_exclues,cases_passages,cases_zone,octets"
-    )?;
-    for n in &noms {
-        write!(ft, ",{n}_brut,{n}_z")?;
-    }
-    for n in ETAPES_TILE {
-        write!(ft, ",ms_{n}")?;
-    }
-    writeln!(ft, ",empreinte")?;
-    for (i, t) in m.tiles.iter().enumerate() {
-        let Some(s) = &sorties[i] else { continue };
-        let x = &p1[i];
-        let terre = x.cases_hors < 250_000;
-        let ty = type_tile(terre, x.cases_mer > 0, x.habitants, x.part_bati);
-        write!(
-            ft,
-            "{},{},{},{},{},{:.5},{},{},{},{:.2},{},{},{},{},{},{},{}",
-            t.ix,
-            t.iy,
-            ty,
-            terre as u8,
-            (x.cases_mer > 0) as u8,
-            x.part_bati,
-            x.nb_bat,
-            x.habitants,
-            x.fragments.len(),
-            m.dist_cote_km[i],
-            x.murs_cases,
-            s.cours,
-            s.cours_percees,
-            s.cases_exclues,
-            s.cases_passages,
-            s.cases_zone,
-            s.octets.len()
-        )?;
-        for sec in Sec::ALL {
-            let v = s.tailles.iter().find(|x| x.0 == sec);
-            write!(ft, ",{},{}", v.map_or(0, |v| v.1), v.map_or(0, |v| v.2))?;
-        }
-        let rs = 0.0;
-        let mst = [x.ms[0], x.ms[1], x.ms[2], x.ms[3], x.ms[4], x.ms[5], s.ms[0], s.ms[1] + rs, s.ms[2]];
-        for v in mst {
-            write!(ft, ",{v:.3}")?;
-        }
-        writeln!(ft, ",{}", &blake3::hash(&s.octets).to_hex()[..16])?;
-    }
-
-    // relief.csv : sources par tile et raccords.
-    let mut fr = std::fs::File::create(p.sortie.join("relief.csv"))?;
-    writeln!(
-        fr,
-        "ix,iy,source,rge1m,rge5m,sans,rge1_rge5_points,rge1_rge5_moy_cm,rge1_rge5_max_cm,marche_cm,octets_base,octets_fin"
-    )?;
-    for (t, x) in &rel {
-        let s = &x.stat;
-        write!(fr, "{},{},{},{},{},{}", t.ix, t.iy, s.source(), s.part[0], s.part[1], s.part[2])?;
-        let c = s.raccord;
-        write!(fr, ",{},{:.1},{}", c.0, c.1 as f64 / c.0.max(1) as f64, c.2)?;
-        writeln!(fr, ",{},{},{}", s.marche, x.base.len(), x.fin.as_ref().map_or(0, |f| f.len()))?;
-    }
-
-    // etapes.csv
-    let mut fe = std::fs::File::create(p.sortie.join("etapes.csv"))?;
-    writeln!(fe, "etiquette,etape,s,rss_mo,rss_max_mo")?;
-    for (n, s, r1, r2) in &et.lignes {
-        writeln!(fe, "{},{n},{s:.3},{r1:.0},{r2:.0}", p.etiquette)?;
-    }
-    for (n, s, c) in &d.ms {
-        writeln!(fe, "{},lecture:{n},{:.3},{c},", p.etiquette, s / 1e3)?;
-    }
-
-    // controles.txt
-    let mut fk = std::fs::File::create(p.sortie.join("controles.txt"))?;
-    let mut ids = BTreeSet::new();
-    let mut doublons = 0;
-    let mut bat_propres = 0usize;
-    let mut bat_halo = 0usize;
-    for (i, _) in m.tiles.iter().enumerate() {
-        for &k in &r.bat_p[i] {
-            if m.propre[i] {
-                bat_propres += 1;
-                if !ids.insert(d.batiments[k as usize].id) {
-                    doublons += 1;
-                }
-            } else {
-                bat_halo += 1;
-            }
-        }
-    }
-    let hab_propres: u64 = (0..m.n()).filter(|&i| m.propre[i]).map(|i| p1[i].habitants as u64).sum();
-    let hab_halo: u64 = (0..m.n()).filter(|&i| !m.propre[i]).map(|i| p1[i].habitants as u64).sum();
-    let hab_frag: u64 =
-        (0..m.n()).filter(|&i| m.propre[i]).flat_map(|i| p1[i].fragments.iter().map(|f| f.2 as u64)).sum();
-    let pop_dept: u64 = d.communes.iter().filter(|c| c.dept == p.dept).map(|c| c.population as u64).sum();
-    let longueur_propres: f64 =
-        (0..m.n()).filter(|&i| m.propre[i]).flat_map(|i| r.routes[i].iter().map(|mo| longueur(&mo.pts))).sum();
-    writeln!(fk, "etiquette {}", p.etiquette)?;
-    writeln!(fk, "threads {}", rayon::current_num_threads())?;
-    writeln!(fk, "empreinte {}", empreinte.to_hex())?;
-    writeln!(fk, "tiles_departement {nprop}")?;
-    writeln!(fk, "tiles_halo {}", m.n() - nprop)?;
-    writeln!(fk, "octets_paquets {taille_paquets}")?;
-    writeln!(fk, "paquets {}", blocs.len())?;
-    writeln!(fk, "batiments_lus {}", d.batiments.len())?;
-    writeln!(fk, "batiments_tiles_departement {bat_propres}")?;
-    writeln!(fk, "batiments_tiles_halo {bat_halo}")?;
-    writeln!(fk, "batiments_hors_tiles {}", r.bat_hors)?;
-    writeln!(fk, "batiments_somme_ok {}", (bat_propres + bat_halo + r.bat_hors == d.batiments.len()) as u8)?;
-    writeln!(fk, "batiments_doublons {doublons}")?;
-    writeln!(fk, "routes_longueur_source_km {:.3}", r.longueur_routes_src / 1e3)?;
-    writeln!(fk, "routes_longueur_morceaux_km {:.3}", r.longueur_routes_morceaux / 1e3)?;
-    writeln!(
-        fk,
-        "routes_ecart_relatif {:.3e}",
-        (r.longueur_routes_morceaux - r.longueur_routes_src).abs() / r.longueur_routes_src.max(1.0)
-    )?;
-    writeln!(fk, "routes_longueur_departement_km {:.3}", longueur_propres / 1e3)?;
-    if let Some(rp) = &rep_pop {
-        writeln!(fk, "carreaux_fichier {carreaux_total}")?;
-        writeln!(fk, "carreaux_zone {carreaux_lus}")?;
-        writeln!(fk, "insee_somme_ind {:.1}", rp.somme_ind)?;
-        writeln!(fk, "insee_somme_entiers {}", rp.somme_entiers)?;
-        let pts: u64 = rp.points.iter().map(|p| p.2 as u64).sum();
-        let bats: u64 = rp.par_bat.values().map(|v| *v as u64).sum();
-        writeln!(fk, "habitants_sur_batiments {bats}")?;
-        writeln!(fk, "habitants_sur_points {pts}")?;
-        writeln!(fk, "carreaux_residentiel {}", rp.sur_residentiel)?;
-        writeln!(fk, "carreaux_autres_batiments {}", rp.sur_autres)?;
-        writeln!(fk, "carreaux_points {}", rp.sur_points)?;
-        writeln!(fk, "habitants_tiles_departement {hab_propres}")?;
-        writeln!(fk, "habitants_fragments_departement {hab_frag}")?;
-        let hp: u64 = (0..m.n()).filter(|&i| m.propre[i]).map(|i| p1[i].hab_points as u64).sum();
-        writeln!(fk, "habitants_departement_sur_points {hp}")?;
-        writeln!(fk, "habitants_tiles_halo {hab_halo}")?;
-        let hors = bats + pts - hab_propres - hab_halo;
-        writeln!(fk, "habitants_hors_tiles {hors}")?;
-        writeln!(
-            fk,
-            "population_conservee {}",
-            (hab_frag == hab_propres && hab_propres + hab_halo + hors == rp.somme_entiers) as u8
-        )?;
-    }
-    writeln!(fk, "population_bdtopo_departement {pop_dept}")?;
-    writeln!(fk, "zone_composantes {}", fu.composantes)?;
-    writeln!(fk, "zone_accessibles {}", fu.accessibles)?;
-    writeln!(fk, "zone_part_cases {:.5}", fu.cases_accessibles as f64 / fu.cases_candidates.max(1) as f64)?;
-    writeln!(fk, "mairies_avec_batiment {}", st_mairies[0])?;
-    writeln!(fk, "mairies_sans_batiment {}", st_mairies[1])?;
-    writeln!(fk, "communes_sans_mairie {}", st_mairies[2])?;
-    writeln!(fk, "communes_paires_voisines {}", adj.len())?;
-    writeln!(fk, "communes_bin_octets {}", communes_bin.len())?;
-    let mut sb = [0u64; 9];
-    for s in sorties.iter().flatten() {
-        let b = &s.bati;
-        for (k, v) in
-            [b.nettoyes, b.vides, b.portes[0], b.portes[1], b.portes[2], b.portes[3], b.sans_porte, b.toit, b.materiaux]
-                .into_iter()
-                .enumerate()
-        {
-            sb[k] += v as u64;
-        }
-    }
-    for (n, v) in [
-        "emprises_nettoyees",
-        "emprises_vides",
-        "portes_1m",
-        "portes_2m",
-        "portes_3m",
-        "portes_centroide",
-        "sans_porte",
-        "toit_connu",
-        "materiaux_connus",
-    ]
-    .iter()
-    .zip(sb)
-    {
-        writeln!(fk, "bati:{n} {v}")?;
-    }
-    let mut src = [0u64; 4];
-    for (t, i) in &m.pos {
-        if m.propre[*i] && p1[*i].cases_hors < 250_000 {
-            src[rel.get(t).map_or(0, |r| r.stat.source()) as usize] += 1;
-        }
-    }
-    writeln!(fk, "relief_terre:sans {}\nrelief_terre:rge1m {}\nrelief_terre:rge5m {}", src[0], src[2], src[3])?;
-    writeln!(
-        fk,
-        "tiles_avec_etranger {}",
-        (0..m.n()).filter(|&i| m.propre[i] && p1[i].cases_hors > p1[i].cases_mer).count()
-    )?;
-    writeln!(fk, "relief_sources {}", dep.sources())?;
-    for (k, v) in &r.ponts_stats {
-        writeln!(fk, "ponts:{k} {v}")?;
-    }
-    for (k, v) in &d.inconnus {
-        writeln!(fk, "inconnu:{k} {v}")?;
-    }
-    writeln!(fk, "total_s {total_s:.2}")?;
-    writeln!(fk, "rss_max_mo {rss:.0}")?;
-
-    // lieux.csv (tiles du département)
-    let mut fl = std::fs::File::create(p.sortie.join("lieux.csv"))?;
-    writeln!(fl, "type,id,nom,detail,ix,iy")?;
-    for (i, t) in m.tiles.iter().enumerate() {
-        if !m.propre[i] {
-            continue;
-        }
-        for &k in &r.lieux[i] {
-            let l = &d.lieux[k as usize];
-            writeln!(
-                fl,
-                "\"{}\",{},\"{}\",\"{}\",{},{}",
-                objets::TYPES_LIEUX[l.type_ as usize],
-                l.id,
-                l.nom.replace('"', "'"),
-                l.detail.replace('"', "'"),
-                t.ix,
-                t.iy
-            )?;
-        }
-    }
-    Ok(())
-}
-
-pub fn bbox_poly_pub(p: &Polygone) -> [f64; 4] {
-    bbox_polys(std::slice::from_ref(p))
+    Ok((PaquetsEcrits { nombre: blocs.len(), octets: taille_paquets }, h))
 }

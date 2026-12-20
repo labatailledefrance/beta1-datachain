@@ -1,8 +1,9 @@
 //! Tests et micro-bancs (`cargo test --release`, bancs :
 //! `cargo test --release banc -- --ignored --nocapture`).
 
-use crate::chaine::{couper, longueur};
+use crate::chaine::couper;
 use crate::geo::TileId;
+use crate::gpkg::longueur;
 use crate::population::plus_fort_reste;
 use crate::raster::{self, Fenetre};
 use crate::relief::{self, Noeuds};

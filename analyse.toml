@@ -1,0 +1,14 @@
+# Règles d'architecture de beta1-datachain, vérifiées par `analyse regles` (dépôt labatailledefrance/analyse)
+# en CI et avant chaque PR (`analyse revue`). Les infractions présentes à l'arrivée d'une règle iraient
+# dans analyse-dette.toml, qui ne peut que rétrécir ; il n'y en a aucune. Une exception légitime à un
+# motif s'écrit dans le code, là où elle est : `// analyse: autorise <motif> : raison`.
+
+[regles]
+# Lignes au plus d'une fonction (hors tests) et d'un fichier de src/.
+fonction_max = 150
+fichier_max = 2000
+# Hors du calcul des cycles : la racine de la bibliothèque.
+transversaux = ["lib", "racine"]
+# Deux fonctions d'au moins 15 lignes, semblables à 80 % : un doublon.
+doublon_min = 0.8
+doublon_lignes = 15

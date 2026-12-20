@@ -10,7 +10,7 @@ permissions: {}
 
 jobs:
   rust:
-    uses: labatailledefrance/.github/.github/workflows/rust.yml@70e76a9f435a3728dde087c87902daf0c65de57a # v2.6.0
+    uses: labatailledefrance/.github/.github/workflows/rust.yml@608b1c24acc0ce91f0d331c0a1b2e73f5343b225 # v2.7.0
     permissions:
       contents: read
   # Jeu d'essai de Brest : vraies sources du Finistère, 25 tiles, empreinte
@@ -61,19 +61,25 @@ jobs:
       - name: Production et comparaison de l'empreinte
         run: essais/brest.sh verifier "$ESSAI"
   securite:
-    uses: labatailledefrance/.github/.github/workflows/securite.yml@70e76a9f435a3728dde087c87902daf0c65de57a # v2.6.0
+    uses: labatailledefrance/.github/.github/workflows/securite.yml@608b1c24acc0ce91f0d331c0a1b2e73f5343b225 # v2.7.0
     permissions:
       contents: read
   codeql:
     if: github.event.repository.visibility == 'public'
-    uses: labatailledefrance/.github/.github/workflows/codeql.yml@70e76a9f435a3728dde087c87902daf0c65de57a # v2.6.0
+    uses: labatailledefrance/.github/.github/workflows/codeql.yml@608b1c24acc0ce91f0d331c0a1b2e73f5343b225 # v2.7.0
     permissions:
       contents: read
       actions: read
       security-events: write
   dco:
     if: github.event_name == 'pull_request'
-    uses: labatailledefrance/.github/.github/workflows/dco.yml@70e76a9f435a3728dde087c87902daf0c65de57a # v2.6.0
+    uses: labatailledefrance/.github/.github/workflows/dco.yml@608b1c24acc0ce91f0d331c0a1b2e73f5343b225 # v2.7.0
+    permissions:
+      contents: read
+  # Règles d'architecture (analyse.toml du dépôt, hors de la dette analyse-dette.toml) :
+  # échoue sur toute nouvelle infraction.
+  analyse:
+    uses: labatailledefrance/.github/.github/workflows/analyse.yml@608b1c24acc0ce91f0d331c0a1b2e73f5343b225 # v2.7.0
     permissions:
       contents: read
   # Image : seulement après fusion ou sur un tag (les PR de forks n'ont pas les
@@ -81,7 +87,7 @@ jobs:
   image:
     if: github.event_name == 'push'
     needs: [rust, securite, essai-brest]
-    uses: labatailledefrance/.github/.github/workflows/image.yml@70e76a9f435a3728dde087c87902daf0c65de57a # v2.6.0
+    uses: labatailledefrance/.github/.github/workflows/image.yml@608b1c24acc0ce91f0d331c0a1b2e73f5343b225 # v2.7.0
     with:
       name: beta1-datachain
     secrets:
@@ -96,8 +102,8 @@ jobs:
   # Résultat de la CI dans le salon #github-actions du Discord.
   discord:
     if: ${{ !cancelled() }}
-    needs: [rust, essai-brest, securite, codeql, dco, image]
-    uses: labatailledefrance/.github/.github/workflows/discord.yml@70e76a9f435a3728dde087c87902daf0c65de57a # v2.6.0
+    needs: [rust, essai-brest, securite, codeql, dco, analyse, image]
+    uses: labatailledefrance/.github/.github/workflows/discord.yml@608b1c24acc0ce91f0d331c0a1b2e73f5343b225 # v2.7.0
     with:
       resultats: ${{ toJSON(needs) }}
     secrets:
