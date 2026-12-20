@@ -6,7 +6,9 @@
 
 use crate::erreur::Res;
 use crate::gpkg::{self, Geom, Ligne, Objet, Polygone, Val};
+use std::collections::BTreeMap;
 use std::path::Path;
+use std::time::Instant;
 
 // Codes des énumérations : ceux du format des tiles (ordre figé).
 pub use beta1_common::tile::codes::{
@@ -230,180 +232,82 @@ pub fn lire_communes(chemin: &Path) -> Res<Vec<Commune>> {
     Ok(communes)
 }
 
-pub fn lire(chemin: &Path) -> Res<Donnees> {
-    use std::time::Instant;
-    let chrono = |nom: &str, t: Instant, n: usize| (nom.to_string(), t.elapsed().as_secs_f64() * 1e3, n);
-    let en_service = "etat_de_l_objet = 'En service' or etat_de_l_objet is null";
+/// Filtre des couches dont on ne garde que les objets en service.
+const EN_SERVICE: &str = "etat_de_l_objet = 'En service' or etat_de_l_objet is null";
 
+/// Une couche lue, avec l'instant où sa lecture a commencé.
+type Lu<T> = (T, Instant);
+
+/// Objets bruts d'une couche.
+type Couche = Res<Vec<Objet>>;
+
+/// Lit avec `f`, en notant l'instant du début.
+fn chronometrer<T>(f: impl FnOnce() -> T) -> Lu<T> {
+    let t = Instant::now();
+    (f(), t)
+}
+
+/// Nom de l'étape, durée en ms depuis `t`, nombre d'objets lus.
+fn chrono(nom: &str, t: Instant, n: usize) -> (String, f64, usize) {
+    (nom.to_string(), t.elapsed().as_secs_f64() * 1e3, n)
+}
+
+/// Compte une valeur d'énumération inconnue d'une couche.
+fn noter(inconnus: &mut BTreeMap<String, usize>, couche: &str, v: &Val, c: u8) {
+    if c == INCONNU {
+        *inconnus.entry(format!("{couche}:{}", v.s())).or_default() += 1;
+    }
+}
+
+/// Couches brutes de la BD TOPO, lues en parallèle.
+struct Couches {
+    bat: Lu<Couche>,
+    routes: Lu<Couche>,
+    voies: Lu<Couche>,
+    constr: Lu<Couche>,
+    veg: Lu<Couche>,
+    haies: Lu<Couche>,
+    /// Surfaces hydrographiques, tronçons hydrographiques, estran.
+    eaux: Lu<(Couche, Couche, Couche)>,
+    communes: Lu<Res<Vec<Commune>>>,
+    /// Zones d'activité, équipements de transport, aérodromes, pistes.
+    lieux: Lu<(Couche, Couche, Couche, Couche)>,
+}
+
+/// Lit toutes les couches en parallèle (une connexion par couche).
+fn lire_couches(chemin: &Path) -> Couches {
     let ((bat, routes), ((voies, constr), ((veg, haies), ((eaux, communes), lieux)))) = rayon::join(
         || {
             rayon::join(
-                || {
-                    let t = Instant::now();
-                    let o = gpkg::lire(
-                        chemin,
-                        "batiment",
-                        &[
-                            "cleabs",
-                            "nature",
-                            "usage_1",
-                            "usage_2",
-                            "construction_legere",
-                            "hauteur",
-                            "nombre_d_etages",
-                            "nombre_de_logements",
-                            "etat_de_l_objet",
-                            "altitude_minimale_toit",
-                            "altitude_maximale_toit",
-                            "materiaux_des_murs",
-                            "materiaux_de_la_toiture",
-                        ],
-                        "",
-                    );
-                    (o, t)
-                },
-                || {
-                    let t = Instant::now();
-                    let o = gpkg::lire(
-                        chemin,
-                        "troncon_de_route",
-                        &[
-                            "cleabs",
-                            "nature",
-                            "importance",
-                            "position_par_rapport_au_sol",
-                            "largeur_de_chaussee",
-                            "nombre_de_voies",
-                            "sens_de_circulation",
-                            "acces_vehicule_leger",
-                            "urbain",
-                            "vitesse_moyenne_vl",
-                            "restriction_de_poids_total",
-                            "restriction_de_hauteur",
-                            "restriction_de_largeur",
-                            "fictif",
-                        ],
-                        en_service,
-                    );
-                    (o, t)
-                },
+                || chronometrer(|| gpkg::lire(chemin, "batiment", COLONNES_BATIMENT, "")),
+                || chronometrer(|| gpkg::lire(chemin, "troncon_de_route", COLONNES_ROUTE, EN_SERVICE)),
             )
         },
         || {
             rayon::join(
                 || {
                     rayon::join(
-                        || {
-                            let t = Instant::now();
-                            (
-                                gpkg::lire(
-                                    chemin,
-                                    "troncon_de_voie_ferree",
-                                    &[
-                                        "cleabs",
-                                        "position_par_rapport_au_sol",
-                                        "electrifie",
-                                        "nombre_de_voies",
-                                        "nature",
-                                    ],
-                                    en_service,
-                                ),
-                                t,
-                            )
-                        },
-                        || {
-                            let t = Instant::now();
-                            let a = gpkg::lire(
-                                chemin,
-                                "construction_lineaire",
-                                &["cleabs", "nature", "toponyme"],
-                                en_service,
-                            )
-                            .and_then(|mut a| {
-                                a.extend(gpkg::lire(
-                                    chemin,
-                                    "construction_surfacique",
-                                    &["cleabs", "nature", "toponyme"],
-                                    en_service,
-                                )?);
-                                Ok(a)
-                            });
-                            (a, t)
-                        },
+                        || chronometrer(|| gpkg::lire(chemin, "troncon_de_voie_ferree", COLONNES_VOIE, EN_SERVICE)),
+                        || chronometrer(|| lire_constructions(chemin)),
                     )
                 },
                 || {
                     rayon::join(
                         || {
                             rayon::join(
-                                || {
-                                    let t = Instant::now();
-                                    (gpkg::lire(chemin, "zone_de_vegetation", &["nature"], ""), t)
-                                },
-                                || {
-                                    let t = Instant::now();
-                                    (gpkg::lire(chemin, "haie", &["largeur"], ""), t)
-                                },
+                                || chronometrer(|| gpkg::lire(chemin, "zone_de_vegetation", &["nature"], "")),
+                                || chronometrer(|| gpkg::lire(chemin, "haie", &["largeur"], "")),
                             )
                         },
                         || {
                             rayon::join(
                                 || {
                                     rayon::join(
-                                        || {
-                                            let t = Instant::now();
-                                            let s = gpkg::lire(
-                                                chemin,
-                                                "surface_hydrographique",
-                                                &["nature", "position_par_rapport_au_sol"],
-                                                "",
-                                            );
-                                            let l = gpkg::lire(
-                                                chemin,
-                                                "troncon_hydrographique",
-                                                &["classe_de_largeur", "position_par_rapport_au_sol", "fictif"],
-                                                "",
-                                            );
-                                            let e = gpkg::lire(chemin, "zone_d_estran", &["nature"], "");
-                                            ((s, l, e), t)
-                                        },
-                                        || {
-                                            let t = Instant::now();
-                                            (lire_communes(chemin), t)
-                                        },
+                                        || chronometrer(|| lire_eaux(chemin)),
+                                        || chronometrer(|| lire_communes(chemin)),
                                     )
                                 },
-                                || {
-                                    let t = Instant::now();
-                                    let z = gpkg::lire(
-                                        chemin,
-                                        "zone_d_activite_ou_d_interet",
-                                        &[
-                                            "cleabs",
-                                            "nature",
-                                            "nature_detaillee",
-                                            "toponyme",
-                                            "insee_commune",
-                                            "categorie",
-                                        ],
-                                        "",
-                                    );
-                                    let e = gpkg::lire(
-                                        chemin,
-                                        "equipement_de_transport",
-                                        &["cleabs", "nature", "nature_detaillee", "toponyme", "insee_commune"],
-                                        "",
-                                    );
-                                    let a = gpkg::lire(
-                                        chemin,
-                                        "aerodrome",
-                                        &["cleabs", "nature", "toponyme", "code_icao"],
-                                        "",
-                                    );
-                                    let p =
-                                        gpkg::lire(chemin, "piste_d_aerodrome", &["cleabs", "nature", "fonction"], "");
-                                    ((z, e, a, p), t)
-                                },
+                                || chronometrer(|| lire_lieux(chemin)),
                             )
                         },
                     )
@@ -411,19 +315,174 @@ pub fn lire(chemin: &Path) -> Res<Donnees> {
             )
         },
     );
+    Couches { bat, routes, voies, constr, veg, haies, eaux, communes, lieux }
+}
 
+/// Colonnes lues des bâtiments (l'état est filtré à la conversion).
+const COLONNES_BATIMENT: &[&str] = &[
+    "cleabs",
+    "nature",
+    "usage_1",
+    "usage_2",
+    "construction_legere",
+    "hauteur",
+    "nombre_d_etages",
+    "nombre_de_logements",
+    "etat_de_l_objet",
+    "altitude_minimale_toit",
+    "altitude_maximale_toit",
+    "materiaux_des_murs",
+    "materiaux_de_la_toiture",
+];
+
+/// Colonnes lues des tronçons de route.
+const COLONNES_ROUTE: &[&str] = &[
+    "cleabs",
+    "nature",
+    "importance",
+    "position_par_rapport_au_sol",
+    "largeur_de_chaussee",
+    "nombre_de_voies",
+    "sens_de_circulation",
+    "acces_vehicule_leger",
+    "urbain",
+    "vitesse_moyenne_vl",
+    "restriction_de_poids_total",
+    "restriction_de_hauteur",
+    "restriction_de_largeur",
+    "fictif",
+];
+
+/// Colonnes lues des tronçons de voie ferrée.
+const COLONNES_VOIE: &[&str] = &["cleabs", "position_par_rapport_au_sol", "electrifie", "nombre_de_voies", "nature"];
+
+/// Constructions linéaires puis surfaciques.
+fn lire_constructions(chemin: &Path) -> Couche {
+    gpkg::lire(chemin, "construction_lineaire", &["cleabs", "nature", "toponyme"], EN_SERVICE).and_then(|mut a| {
+        a.extend(gpkg::lire(chemin, "construction_surfacique", &["cleabs", "nature", "toponyme"], EN_SERVICE)?);
+        Ok(a)
+    })
+}
+
+/// Surfaces hydrographiques, tronçons hydrographiques, estran.
+fn lire_eaux(chemin: &Path) -> (Couche, Couche, Couche) {
+    let s = gpkg::lire(chemin, "surface_hydrographique", &["nature", "position_par_rapport_au_sol"], "");
+    let l = gpkg::lire(
+        chemin,
+        "troncon_hydrographique",
+        &["classe_de_largeur", "position_par_rapport_au_sol", "fictif"],
+        "",
+    );
+    let e = gpkg::lire(chemin, "zone_d_estran", &["nature"], "");
+    (s, l, e)
+}
+
+/// Zones d'activité, équipements de transport, aérodromes, pistes.
+fn lire_lieux(chemin: &Path) -> (Couche, Couche, Couche, Couche) {
+    let z = gpkg::lire(
+        chemin,
+        "zone_d_activite_ou_d_interet",
+        &["cleabs", "nature", "nature_detaillee", "toponyme", "insee_commune", "categorie"],
+        "",
+    );
+    let e = gpkg::lire(
+        chemin,
+        "equipement_de_transport",
+        &["cleabs", "nature", "nature_detaillee", "toponyme", "insee_commune"],
+        "",
+    );
+    let a = gpkg::lire(chemin, "aerodrome", &["cleabs", "nature", "toponyme", "code_icao"], "");
+    let p = gpkg::lire(chemin, "piste_d_aerodrome", &["cleabs", "nature", "fonction"], "");
+    (z, e, a, p)
+}
+
+/// Lit les couches utiles de la BD TOPO d'un GeoPackage et les convertit.
+pub fn lire(chemin: &Path) -> Res<Donnees> {
+    let c = lire_couches(chemin);
     let mut ms = Vec::new();
-    let mut inconnus: std::collections::BTreeMap<String, usize> = Default::default();
-    let mut note = |couche: &str, v: &Val, c: u8| {
-        if c == INCONNU {
-            *inconnus.entry(format!("{couche}:{}", v.s())).or_default() += 1;
-        }
-    };
+    let mut inconnus: BTreeMap<String, usize> = Default::default();
 
-    // Bâtiments « En service » (comme P-05).
-    let (bat_o, t) = bat;
+    let (bat_o, t) = c.bat;
     let bat_o = bat_o?;
     let nb_bat_lus = bat_o.len();
+    let (batiments, bat_ecartes) = batiments(bat_o, &mut inconnus);
+    ms.push(chrono("batiment", t, nb_bat_lus));
+
+    let (rt_o, t) = c.routes;
+    let rt_o = rt_o?;
+    let n = rt_o.len();
+    let routes = routes(rt_o, &mut inconnus);
+    ms.push(chrono("troncon_de_route", t, n));
+
+    let (vf_o, t) = c.voies;
+    let vf_o = vf_o?;
+    let n = vf_o.len();
+    let voies = voies(vf_o);
+    ms.push(chrono("troncon_de_voie_ferree", t, n));
+
+    let (co_o, t) = c.constr;
+    let co_o = co_o?;
+    let n = co_o.len();
+    let constructions: Vec<Construction> = co_o
+        .into_iter()
+        .map(|Objet { geom, att, .. }| Construction {
+            id: gpkg::cle(&att[0]),
+            geom,
+            nature: att[1].s().to_string(),
+            toponyme: att[2].s().to_string(),
+        })
+        .collect();
+    ms.push(chrono("construction_lineaire+surfacique", t, n));
+
+    let (vg_o, t1) = c.veg;
+    let (hs_o, t2) = c.haies;
+    let (vg_o, hs_o) = (vg_o?, hs_o?);
+    let n = vg_o.len();
+    let vegetation = vegetation(vg_o, &mut inconnus);
+    ms.push(chrono("zone_de_vegetation", t1, n));
+    let n = hs_o.len();
+    let haies_v = haies(hs_o);
+    ms.push(chrono("haie", t2, n));
+
+    let ((sh_o, th_o, es_o), t) = c.eaux;
+    let (sh_o, th_o, es_o) = (sh_o?, th_o?, es_o?);
+    let n = sh_o.len() + th_o.len() + es_o.len();
+    let (eaux_surf, eaux_lin) = eaux(sh_o, th_o);
+    let estran = es_o.into_iter().map(|o| Surface { polys: polys(o.geom), classe: 3 }).collect();
+    ms.push(chrono("hydrographie+estran", t, n));
+
+    let (communes, t) = c.communes;
+    let communes = communes?;
+    let n = communes.len();
+    ms.push(chrono("commune+arrondissement", t, n));
+
+    let ((zo, eq, ae, pi), t) = c.lieux;
+    let (zo, eq, ae, pi) = (zo?, eq?, ae?, pi?);
+    let n = zo.len() + eq.len() + ae.len() + pi.len();
+    let lieux = lieux([zo, eq, ae, pi], &constructions);
+    ms.push(chrono("lieux", t, n));
+
+    Ok(Donnees {
+        batiments,
+        bat_ecartes,
+        routes,
+        voies,
+        constructions,
+        vegetation,
+        haies: haies_v,
+        eaux_surf,
+        eaux_lin,
+        estran,
+        communes,
+        lieux,
+        inconnus: inconnus.into_iter().collect(),
+        ms,
+    })
+}
+
+/// Bâtiments « En service » (comme P-05) ; et le nombre d'écartés (hors service, sans
+/// polygone).
+fn batiments(bat_o: Vec<Objet>, inconnus: &mut BTreeMap<String, usize>) -> (Vec<Batiment>, usize) {
     let mut batiments = Vec::with_capacity(bat_o.len());
     let mut bat_ecartes = 0;
     for Objet { geom, att, .. } in bat_o {
@@ -438,9 +497,9 @@ pub fn lire(chemin: &Path) -> Res<Donnees> {
         }
         let (emprise, cx, cy) = surface_centroide(&ps);
         let nature = code(NATURES_BAT, att[1].s());
-        note("batiment.nature", &att[1], nature);
+        noter(inconnus, "batiment.nature", &att[1], nature);
         let usage1 = code(USAGES, att[2].s());
-        note("batiment.usage_1", &att[2], usage1);
+        noter(inconnus, "batiment.usage_1", &att[2], usage1);
         batiments.push(Batiment {
             id: gpkg::cle(&att[0]),
             polys: ps,
@@ -465,15 +524,15 @@ pub fn lire(chemin: &Path) -> Res<Donnees> {
             emprise,
         });
     }
-    ms.push(chrono("batiment", t, nb_bat_lus));
+    (batiments, bat_ecartes)
+}
 
-    let (rt_o, t) = routes;
-    let rt_o = rt_o?;
-    let n = rt_o.len();
-    let mut routes = Vec::with_capacity(n);
+/// Tronçons de route, un par ligne de la géométrie.
+fn routes(rt_o: Vec<Objet>, inconnus: &mut BTreeMap<String, usize>) -> Vec<Route> {
+    let mut routes = Vec::with_capacity(rt_o.len());
     for Objet { geom, att, .. } in rt_o {
         let nature = code(NATURES_ROUTE, att[1].s());
-        note("route.nature", &att[1], nature);
+        noter(inconnus, "route.nature", &att[1], nature);
         for l in lignes(geom) {
             routes.push(Route {
                 id: gpkg::cle(&att[0]),
@@ -494,11 +553,11 @@ pub fn lire(chemin: &Path) -> Res<Donnees> {
             });
         }
     }
-    ms.push(chrono("troncon_de_route", t, n));
+    routes
+}
 
-    let (vf_o, t) = voies;
-    let vf_o = vf_o?;
-    let n = vf_o.len();
+/// Tronçons de voie ferrée, un par ligne de la géométrie.
+fn voies(vf_o: Vec<Objet>) -> Vec<VoieFerree> {
     let mut voies = Vec::new();
     for Objet { geom, att, .. } in vf_o {
         for l in lignes(geom) {
@@ -523,35 +582,23 @@ pub fn lire(chemin: &Path) -> Res<Donnees> {
             });
         }
     }
-    ms.push(chrono("troncon_de_voie_ferree", t, n));
+    voies
+}
 
-    let (co_o, t) = constr;
-    let co_o = co_o?;
-    let n = co_o.len();
-    let constructions: Vec<Construction> = co_o
-        .into_iter()
-        .map(|Objet { geom, att, .. }| Construction {
-            id: gpkg::cle(&att[0]),
-            geom,
-            nature: att[1].s().to_string(),
-            toponyme: att[2].s().to_string(),
-        })
-        .collect();
-    ms.push(chrono("construction_lineaire+surfacique", t, n));
-
-    let (vg_o, t1) = veg;
-    let (hs_o, t2) = haies;
-    let (vg_o, hs_o) = (vg_o?, hs_o?);
-    let n = vg_o.len();
-    let mut vegetation = Vec::with_capacity(n);
+/// Zones de végétation ; une nature inconnue vaut la classe 4.
+fn vegetation(vg_o: Vec<Objet>, inconnus: &mut BTreeMap<String, usize>) -> Vec<Surface> {
+    let mut vegetation = Vec::with_capacity(vg_o.len());
     for Objet { geom, att, .. } in vg_o {
         let c = code(VEGETATION, att[0].s());
-        note("vegetation.nature", &att[0], c);
+        noter(inconnus, "vegetation.nature", &att[0], c);
         vegetation.push(Surface { polys: polys(geom), classe: if c == INCONNU { 4 } else { c } });
     }
-    ms.push(chrono("zone_de_vegetation", t1, n));
-    let n = hs_o.len();
-    let mut haies_v = Vec::with_capacity(n);
+    vegetation
+}
+
+/// Haies, une par ligne de la géométrie.
+fn haies(hs_o: Vec<Objet>) -> Vec<LigneLarge> {
+    let mut haies_v = Vec::with_capacity(hs_o.len());
     for Objet { geom, att, .. } in hs_o {
         // Largeur renseignée en m (à vérifier) ; 3 m par défaut (hypothèse).
         let l = att[0].f().filter(|v| *v > 0.0 && *v < 50.0).unwrap_or(3.0);
@@ -559,11 +606,11 @@ pub fn lire(chemin: &Path) -> Res<Donnees> {
             haies_v.push(LigneLarge { ligne, demi: l / 2.0, classe: 5 });
         }
     }
-    ms.push(chrono("haie", t2, n));
+    haies_v
+}
 
-    let ((sh_o, th_o, es_o), t) = eaux;
-    let (sh_o, th_o, es_o) = (sh_o?, th_o?, es_o?);
-    let n = sh_o.len() + th_o.len() + es_o.len();
+/// Surfaces et tronçons hydrographiques au sol (ni souterrains, ni fictifs).
+fn eaux(sh_o: Vec<Objet>, th_o: Vec<Objet>) -> (Vec<Surface>, Vec<LigneLarge>) {
     let mut eaux_surf = Vec::new();
     for Objet { geom, att, .. } in sh_o {
         if att[1].i().unwrap_or(0) < 0 {
@@ -588,17 +635,12 @@ pub fn lire(chemin: &Path) -> Res<Donnees> {
             eaux_lin.push(LigneLarge { ligne, demi, classe: 1 });
         }
     }
-    let estran = es_o.into_iter().map(|o| Surface { polys: polys(o.geom), classe: 3 }).collect();
-    ms.push(chrono("hydrographie+estran", t, n));
+    (eaux_surf, eaux_lin)
+}
 
-    let (communes, t) = communes;
-    let communes = communes?;
-    let n = communes.len();
-    ms.push(chrono("commune+arrondissement", t, n));
-
-    let ((zo, eq, ae, pi), t) = lieux;
-    let (zo, eq, ae, pi) = (zo?, eq?, ae?, pi?);
-    let n = zo.len() + eq.len() + ae.len() + pi.len();
+/// Lieux : zones d'activité, équipements de transport, aérodromes, pistes (`[zo, eq, ae, pi]`),
+/// puis barrages et écluses parmi les constructions ; triés par (type, identifiant).
+fn lieux([zo, eq, ae, pi]: [Vec<Objet>; 4], constructions: &[Construction]) -> Vec<Lieu> {
     let mut lieux = Vec::new();
     for Objet { geom, att, .. } in zo {
         let (nat, det, top) = (att[1].s(), att[2].s(), att[3].s());
@@ -665,7 +707,7 @@ pub fn lire(chemin: &Path) -> Res<Donnees> {
             insee: String::new(),
         });
     }
-    for c in &constructions {
+    for c in constructions {
         let ty = match c.nature.as_str() {
             "Barrage" => Some(8),
             "Ecluse" => Some(11),
@@ -683,24 +725,5 @@ pub fn lire(chemin: &Path) -> Res<Donnees> {
         }
     }
     lieux.sort_by_key(|l| (l.type_, l.id));
-    ms.push(chrono("lieux", t, n));
-
-    Ok(Donnees {
-        batiments,
-        bat_ecartes,
-        routes,
-        voies,
-        constructions,
-        vegetation,
-        haies: haies_v,
-        eaux_surf,
-        eaux_lin,
-        estran,
-        communes,
-        lieux,
-        inconnus: inconnus.into_iter().collect(),
-        ms,
-    })
+    lieux
 }
-
-pub fn _inutilise(_: &[Ligne]) {}
