@@ -232,6 +232,56 @@ impl Depot {
     }
 }
 
+/// Altitude du relief en quelques points épars (culées des ouvrages d'altitude inconnue,
+/// C-09) : le nœud le plus proche du 1 m, sinon du 5 m. Les dalles lues restent en mémoire.
+pub struct Sonde<'a> {
+    depot: &'a Depot,
+    /// Par (5 m, paquet, dalle) : la dalle lue, ou rien si sa lecture a échoué.
+    dalles: HashMap<CleDalle, Option<Arc<Dalle>>>,
+}
+
+type CleDalle = (bool, usize, (i64, i64));
+
+impl Depot {
+    pub fn sonde(&self) -> Sonde<'_> {
+        Sonde { depot: self, dalles: HashMap::new() }
+    }
+}
+
+impl Sonde<'_> {
+    /// Altitude (m) au point (x, y), `None` sans donnée.
+    pub fn altitude(&mut self, x: f64, y: f64) -> Option<f64> {
+        for (cinq, paquets) in [(false, &self.depot.p1), (true, &self.depot.p5)] {
+            for (k, p) in paquets.iter().enumerate() {
+                let mut cand: Vec<((i64, i64), Ref)> = p
+                    .idx
+                    .iter()
+                    .filter(|(c, r)| {
+                        let (l, d) = ((r.n as i64 * r.pas) as f64, r.pas as f64 / 2.0);
+                        let (cx, cy) = (c.0 as f64, c.1 as f64);
+                        x >= cx - d && x < cx + l - d && y <= cy + d && y > cy - l + d
+                    })
+                    .map(|(c, r)| (*c, *r))
+                    .collect();
+                cand.sort_by_key(|e| e.0);
+                for (c, r) in cand {
+                    let dalle = self.dalles.entry((cinq, k, c)).or_insert_with(|| p.lire(c, r).ok().map(Arc::new));
+                    let Some(d) = dalle else { continue };
+                    let pas = r.pas as f64;
+                    let gx = c.0 + ((x - c.0 as f64) / pas).round() as i64 * r.pas;
+                    let gy = c.1 - ((c.1 as f64 - y) / pas).round() as i64 * r.pas;
+                    if let Some(v) = d.get(gx, gy)
+                        && v != SANS
+                    {
+                        return Some(f64::from(v) / 100.0);
+                    }
+                }
+            }
+        }
+        None
+    }
+}
+
 impl Charge {
     fn n5(&self, x: i64, y: i64) -> i32 {
         for d in &self.m5 {

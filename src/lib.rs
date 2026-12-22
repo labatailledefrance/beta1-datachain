@@ -20,6 +20,7 @@ pub mod manifeste;
 pub mod telechargement;
 
 pub mod aec;
+pub mod altitudes;
 pub mod carte;
 pub mod cch;
 pub mod chaine;
@@ -35,6 +36,7 @@ pub mod grib;
 pub mod index;
 pub mod lieux;
 pub mod marees;
+pub mod marquage;
 pub mod mesure;
 pub mod meteo;
 pub mod monde;
@@ -49,6 +51,7 @@ pub mod rapports;
 pub mod raster;
 pub mod relief;
 pub mod reutilisation;
+pub mod tabliers;
 pub mod tuile;
 pub mod zone;
 

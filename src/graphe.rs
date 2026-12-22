@@ -127,8 +127,17 @@ fn lire_tile(b: &[u8]) -> Res<(Vec<Morceau>, Vec<Pont>)> {
                 Geometry::Lines(ls) => ls.iter().flatten().for_each(|q| pousser(q)),
                 Geometry::Polygons(ps) => ps.iter().flatten().flatten().for_each(|q| pousser(q)),
             }
+            // Un pont est rangé entier dans chaque tile qu'il touche (C-09) : sa tile est celle
+            // du centre de son emprise, la même d'où qu'on le lise.
+            let tile = match pts.iter().copied().reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1])]) {
+                Some(bas) => {
+                    let haut = pts.iter().fold(bas, |a, b| [a[0].max(b[0]), a[1].max(b[1])]);
+                    tile_de_q((bas[0] + haut[0]).div_euclid(2), (bas[1] + haut[1]).div_euclid(2))
+                }
+                None => id,
+            };
             ps.push(Pont {
-                tile: id,
+                tile,
                 id: p.id,
                 longueur_dm: p.length_dm,
                 largeur_dm: p.width_dm as u16,
@@ -465,6 +474,10 @@ pub fn executer(dossiers: &[PathBuf], sortie: &Path) -> Res<String> {
         frags.extend(recoudre(de_morceaux(ms)).0);
         ponts.extend(ps);
     }
+    // Chaque pont une fois (il est dans toutes les tiles qu'il touche, et les départements se
+    // recouvrent) : les copies sont identiques.
+    ponts.sort_by_key(|p| (p.id, p.tile));
+    ponts.dedup_by_key(|p| p.id);
     dire(&format!("{} fragments, {} ponts", frags.len(), ponts.len()));
     let (frags, st) = recoudre(frags);
     dire(&format!(
