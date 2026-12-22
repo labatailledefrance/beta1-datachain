@@ -12,7 +12,8 @@ use std::time::Instant;
 
 // Codes des énumérations : ceux du format des tiles (ordre figé).
 pub use beta1_common::tile::codes::{
-    BUILDING_NATURES as NATURES_BAT, DIRECTIONS as SENS, LIGHT_VEHICLE_ACCESS as ACCES_VL, PLACE_KINDS as TYPES_LIEUX,
+    BUILDING_NATURES as NATURES_BAT, CYCLE_LANES as AMENAGEMENTS_CYCLABLES, DIRECTIONS as SENS,
+    LIGHT_VEHICLE_ACCESS as ACCES_VL, PLACE_KINDS as TYPES_LIEUX, ROAD_CLASSES as CLASSEMENTS,
     ROAD_NATURES as NATURES_ROUTE, UNKNOWN as INCONNU, USAGES, VEGETATION, WATERCOURSE_WIDTHS as CLASSES_LARGEUR, code,
 };
 
@@ -66,6 +67,14 @@ pub struct Route {
     pub hauteur_dm: u16, // restriction de hauteur
     pub largeur_r_dm: u16,
     pub fictif: bool,
+    /// Classement administratif ([`CLASSEMENTS`]) : sa première partie.
+    pub classement: u8,
+    /// Numéro (« D789 »), vide pour une voie communale.
+    pub numero: String,
+    /// Aménagements cyclables à gauche puis à droite : (type, sens).
+    pub cyclable: [(u8, u8); 2],
+    /// Voie réservée aux bus : sens ([`SENS`]).
+    pub bus: u8,
 }
 
 pub struct VoieFerree {
@@ -351,6 +360,13 @@ const COLONNES_ROUTE: &[&str] = &[
     "restriction_de_hauteur",
     "restriction_de_largeur",
     "fictif",
+    "cpx_classement_administratif",
+    "cpx_numero",
+    "amenagement_cyclable_gauche",
+    "sens_amenagement_cyclable_gauche",
+    "amenagement_cyclable_droit",
+    "sens_amenagement_cyclable_droit",
+    "reserve_aux_bus",
 ];
 
 /// Colonnes lues des tronçons de voie ferrée.
@@ -533,6 +549,17 @@ fn routes(rt_o: Vec<Objet>, inconnus: &mut BTreeMap<String, usize>) -> Vec<Route
     for Objet { geom, att, .. } in rt_o {
         let nature = code(NATURES_ROUTE, att[1].s());
         noter(inconnus, "route.nature", &att[1], nature);
+        let premier = att[14].s().split('/').next().unwrap_or("");
+        let classement = code(CLASSEMENTS, premier);
+        noter(inconnus, "route.classement", &att[14], classement);
+        let mut cote = |a: usize, couche: &str| {
+            let (t, s) = (code(AMENAGEMENTS_CYCLABLES, att[a].s()), code(SENS, att[a + 1].s()));
+            noter(inconnus, couche, &att[a], t);
+            (t, s)
+        };
+        let cyclable = [cote(16, "route.cyclable_gauche"), cote(18, "route.cyclable_droit")];
+        let bus = code(SENS, att[20].s());
+        noter(inconnus, "route.bus", &att[20], bus);
         for l in lignes(geom) {
             routes.push(Route {
                 id: gpkg::cle(&att[0]),
@@ -550,6 +577,10 @@ fn routes(rt_o: Vec<Objet>, inconnus: &mut BTreeMap<String, usize>) -> Vec<Route
                 hauteur_dm: att[11].f().map(|v| (v * 10.0).round() as u16).unwrap_or(0),
                 largeur_r_dm: att[12].f().map(|v| (v * 10.0).round() as u16).unwrap_or(0),
                 fictif: att[13].b(),
+                classement,
+                numero: att[15].s().to_owned(),
+                cyclable,
+                bus,
             });
         }
     }

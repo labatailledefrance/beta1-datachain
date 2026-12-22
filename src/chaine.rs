@@ -27,9 +27,11 @@
 use crate::erreur::{Contexte, Res};
 use crate::geo::{Laea2L93, TileId};
 use crate::gpkg::{Geom, Ligne, Polygone, dans_poly, longueur};
+use crate::marquage::{self, Marquage};
 use crate::mesure::{Etapes, ms};
 use crate::objets::{self, Batiment, Donnees};
 use crate::raster::{self, Bitmap, Fenetre};
+use crate::tabliers::{self, Coupe, Tablier};
 use crate::tuile::{self, Ecrivain, Entete, Sec, Section, q};
 use crate::zone;
 use crate::{depot, emprise, portes, rapports};
@@ -259,6 +261,8 @@ fn ranger(m: &Monde, n: usize, marge: f64, bbox: impl Fn(usize) -> [f64; 4]) -> 
 pub struct Morceau {
     pub src: u32,
     pub rang: u16,
+    /// Abscisse du début du morceau sur la ligne entière (m).
+    pub debut: f64,
     pub pts: Vec<[f64; 3]>,
 }
 
@@ -323,6 +327,10 @@ pub struct Pont {
     pub portees: Vec<u64>, // identifiants des tronçons portés
     pub voies: u16,
     pub toponyme: String,
+    /// Tronçons de route portés, leur axe entier (C-09).
+    pub tabliers: Vec<Tablier>,
+    /// Coupes au-dessus de l'eau : l'eau d'affichage sous le pont (C-09, B-05).
+    pub coupes: Vec<Coupe>,
 }
 
 fn echantillons(g: &Geom) -> Vec<[f64; 2]> {
@@ -374,7 +382,13 @@ pub struct Repartition {
     pub estran: Vec<Vec<u32>>,
     pub communes: Vec<Vec<u32>>,
     pub lieux: Vec<Vec<u32>>,
-    pub ponts: Vec<Vec<Pont>>,
+    /// Ponts, triés par identifiant, et ceux de chaque tile (indices).
+    pub ponts: Vec<Pont>,
+    pub ponts_t: Vec<Vec<u32>>,
+    /// Marques des routes (indice des routes) et carrefours (C-09).
+    pub marquage: Marquage,
+    /// Carrefours de chaque tile (indices).
+    pub carrefours_t: Vec<Vec<u32>>,
     pub points_pop: Vec<Vec<(f64, f64, u32)>>,
     pub longueur_routes_src: f64,
     pub longueur_routes_morceaux: f64,
@@ -412,9 +426,28 @@ pub fn repartir(d: &Donnees, m: &Monde, pop_points: &[(f64, f64, u32)]) -> Repar
             points_pop[t].push((x, y, n));
         }
     }
-    let ponts_v = ponts(d, m, &eaux_l, &eaux_s);
-    let (ponts, mut st) = ranger_ponts(m, ponts_v);
+    let ponts_v = ponts(d, m, &eaux_l, &eaux_s, &communes);
+    let (ponts, ponts_t, mut st) = ranger_ponts(m, ponts_v);
     compter_troncons(d, m, &routes, &mut st);
+    let marquage = marquage::marquer(&d.routes);
+    let carrefours_t = ranger(m, marquage.carrefours.len(), 0.0, |k| {
+        let c = &marquage.carrefours[k].contour;
+        c.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| {
+            [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]
+        })
+    });
+    let b = &marquage.bilan;
+    for (cle, n) in [
+        ("carrefours", b.carrefours),
+        ("carrefours_regroupes", b.regroupes),
+        ("marques_feux", b.feux),
+        ("marques_stop", b.stops),
+        ("marques_cedez", b.cedez),
+        ("passages_pietons", b.passages),
+        ("routes_avec_zones", b.routes_avec_zones),
+    ] {
+        st.insert(cle.into(), n as u64);
+    }
     Repartition {
         bat_r,
         bat_p,
@@ -431,6 +464,9 @@ pub fn repartir(d: &Donnees, m: &Monde, pop_points: &[(f64, f64, u32)]) -> Repar
         communes,
         lieux: lieux_r,
         ponts,
+        ponts_t,
+        marquage,
+        carrefours_t,
         points_pop,
         longueur_routes_src: ls,
         longueur_routes_morceaux: lm,
@@ -460,11 +496,14 @@ fn decouper(m: &Monde, lignes: Vec<&Ligne>) -> (Vec<Vec<Morceau>>, f64, f64) {
     let (mut ls, mut lm) = (0.0, 0.0);
     for (src, ms) in morceaux.into_iter().enumerate() {
         ls += longueur(lignes[src]);
+        let mut debut = 0.0;
         for (rang, (t, pts)) in ms.into_iter().enumerate() {
-            lm += longueur(&pts);
+            let l = longueur(&pts);
+            lm += l;
             if let Some(&i) = m.pos.get(&t) {
-                par_tile[i].push(Morceau { src: src as u32, rang: rang as u16, pts });
+                par_tile[i].push(Morceau { src: src as u32, rang: rang as u16, debut, pts });
             }
+            debut += l;
         }
     }
     (par_tile, ls, lm)
@@ -476,14 +515,53 @@ struct Voisinage<'a> {
     voies: &'a [Vec<u32>],
     eaux_l: &'a [Vec<u32>],
     eaux_s: &'a [Vec<u32>],
+    communes: &'a [Vec<u32>],
+    boites_communes: &'a [[f64; 4]],
+}
+
+/// Une tile est assez près de la côte pour qu'un pont y franchisse la mer (km).
+const PONT_SUR_LA_MER_KM: f32 = 2.0;
+
+/// Eau au point `p` (bits de l'occupation) : surfaces d'eau, cours d'eau, et la mer hors de
+/// toute commune (sauf à l'étranger).
+fn eau_en(d: &Donnees, m: &Monde, v: &Voisinage, p: [f64; 2]) -> u8 {
+    let t = TileId::de(p[0], p[1]);
+    let Some(&i) = m.pos.get(&t) else { return 0 };
+    let mut bits = 0;
+    for &k in &v.eaux_s[i] {
+        let e = &d.eaux_surf[k as usize];
+        if dans_poly(p, &e.polys) {
+            bits |= if e.classe == 2 { OCC_SALEE } else { OCC_EAU };
+        }
+    }
+    if bits == 0
+        && v.eaux_l[i]
+            .iter()
+            .any(|&k| dist_seg(p, &d.eaux_lin[k as usize].ligne) <= d.eaux_lin[k as usize].demi.max(1.0))
+    {
+        bits |= OCC_EAU;
+    }
+    if m.dist_cote_km[i] < PONT_SUR_LA_MER_KM {
+        let dans = |k: &u32| {
+            let b = v.boites_communes[*k as usize];
+            p[0] >= b[0] && p[0] <= b[2] && p[1] >= b[1] && p[1] <= b[3] && dans_poly(p, &d.communes[*k as usize].polys)
+        };
+        let (a, b) = (((p[0] - t.x0()) / 100.0) as usize, ((p[1] - t.y0()) / 100.0) as usize);
+        if !v.communes[i].iter().any(dans) && !m.etranger[i][b.min(9) * 10 + a.min(9)] {
+            bits |= OCC_MER;
+        }
+    }
+    bits
 }
 
 /// Ponts : un ouvrage « Pont » ; routes dessus (position ≥ 1, à moins de
 /// 5 m), ce qu'il franchit (eau, route ou voie au sol, à moins de 3 m).
-fn ponts(d: &Donnees, m: &Monde, eaux_l: &[Vec<u32>], eaux_s: &[Vec<u32>]) -> Vec<Option<Pont>> {
+fn ponts(d: &Donnees, m: &Monde, eaux_l: &[Vec<u32>], eaux_s: &[Vec<u32>], communes: &[Vec<u32>]) -> Vec<Option<Pont>> {
     let routes_g = ranger(m, d.routes.len(), 0.0, |k| bbox_ligne(&d.routes[k].ligne));
     let voies_g = ranger(m, d.voies.len(), 0.0, |k| bbox_ligne(&d.voies[k].ligne));
-    let v = Voisinage { routes: &routes_g, voies: &voies_g, eaux_l, eaux_s };
+    let boites_communes: Vec<[f64; 4]> = d.communes.iter().map(|c| bbox_polys(&c.polys)).collect();
+    let v =
+        Voisinage { routes: &routes_g, voies: &voies_g, eaux_l, eaux_s, communes, boites_communes: &boites_communes };
     let ouvrages: Vec<usize> = (0..d.constructions.len()).filter(|&k| d.constructions[k].nature == "Pont").collect();
     ouvrages.par_iter().map(|&k| pont(d, m, &v, k)).collect()
 }
@@ -495,8 +573,8 @@ fn pont(d: &Donnees, m: &Monde, v: &Voisinage, k: usize) -> Option<Pont> {
     let b = c.geom.bbox();
     let tile = TileId::de((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
     let &ti = m.pos.get(&tile)?;
-    let _ = ti;
     let ech = echantillons(&c.geom);
+    let mut tabliers_v = Vec::new();
     let mut cand_r = BTreeSet::new();
     let mut cand_v = BTreeSet::new();
     let mut cand_el = BTreeSet::new();
@@ -518,6 +596,12 @@ fn pont(d: &Donnees, m: &Monde, v: &Voisinage, k: usize) -> Option<Pont> {
         if r.pos_sol >= 1 && pres(&r.ligne, 5.0) {
             nr += 1;
             portees.insert(r.id);
+            tabliers_v.push(Tablier {
+                route: r.id,
+                nature: r.nature,
+                largeur_dm: r.largeur_dm,
+                ligne: r.ligne.clone(),
+            });
             largeur_dm = largeur_dm.max(r.largeur_dm);
             if r.importance < importance {
                 importance = r.importance;
@@ -555,6 +639,11 @@ fn pont(d: &Donnees, m: &Monde, v: &Voisinage, k: usize) -> Option<Pont> {
         Geom::Lignes(ls) => ls.iter().map(|l| longueur(l)).sum(),
         _ => (b[2] - b[0]).max(b[3] - b[1]),
     };
+    let coupes = if franchit & 1 != 0 || m.dist_cote_km[ti] < PONT_SUR_LA_MER_KM {
+        tabliers::coupes(&c.geom, &tabliers_v, |p| eau_en(d, m, v, p))
+    } else {
+        Vec::new()
+    };
     Some(Pont {
         id: c.id,
         geom: c.geom.clone(),
@@ -569,14 +658,20 @@ fn pont(d: &Donnees, m: &Monde, v: &Voisinage, k: usize) -> Option<Pont> {
         portees: portees.into_iter().collect(),
         voies: nv,
         toponyme: c.toponyme.clone(),
+        tabliers: tabliers_v,
+        coupes,
     })
 }
 
-/// Ponts rangés par tile, et leurs statistiques (tiles du département seulement).
-fn ranger_ponts(m: &Monde, ponts_v: Vec<Option<Pont>>) -> (Vec<Vec<Pont>>, BTreeMap<String, u64>) {
-    let mut ponts: Vec<Vec<Pont>> = (0..m.n()).map(|_| Vec::new()).collect();
+/// Ponts, triés par identifiant, et ceux de chaque tile qu'ils touchent (emprise, tabliers et
+/// eau dessous : un pont y est rangé entier, C-09) ; leurs statistiques (tiles du département
+/// seulement, chaque pont une fois, dans sa tile).
+fn ranger_ponts(m: &Monde, ponts_v: Vec<Option<Pont>>) -> (Vec<Pont>, Vec<Vec<u32>>, BTreeMap<String, u64>) {
+    let mut liste: Vec<Pont> = ponts_v.into_iter().flatten().collect();
+    liste.sort_by_key(|p| p.id);
+    let par_tile = ranger(m, liste.len(), 2.0, |k| tabliers::boite(&liste[k].geom, &liste[k].tabliers));
     let mut st: BTreeMap<String, u64> = BTreeMap::new();
-    for p in ponts_v.into_iter().flatten() {
+    for p in &liste {
         let i = m.pos[&p.tile];
         if m.propre[i] {
             *st.entry("ponts".into()).or_default() += 1;
@@ -596,10 +691,12 @@ fn ranger_ponts(m: &Monde, ponts_v: Vec<Option<Pont>>) -> (Vec<Vec<Pont>>, BTree
                 *st.entry("largeur_connue".into()).or_default() += 1;
             }
             *st.entry(format!("importance_{}", p.importance)).or_default() += 1;
+            if !p.coupes.is_empty() {
+                *st.entry("eau_sous_le_tablier".into()).or_default() += 1;
+            }
         }
-        ponts[i].push(p);
     }
-    (ponts, st)
+    (liste, par_tile, st)
 }
 
 /// Statistiques des tronçons (tiles du département), dont ceux sur ouvrage sans pont associé.
@@ -816,7 +913,7 @@ pub fn passe1(
 
     // Occupation du sol à 2 m.
     let t0 = Instant::now();
-    let occ = occupation(&ct, &comm, etranger);
+    let (occ, sous_ponts) = occupation(&ct, &comm, etranger);
     chrono[3] = ms(t0);
 
     // Composantes de la zone (passe 1).
@@ -828,9 +925,10 @@ pub fn passe1(
     let t0 = Instant::now();
     let mut sections = Vec::new();
     sections.extend(enc_reseau(&ct, p.niveau)?);
-    if !r.ponts[i].is_empty() {
-        sections.push(enc_ponts(&ct, p.niveau)?);
+    if !r.ponts_t[i].is_empty() {
+        sections.push(enc_ponts(&ct, &sous_ponts, p.niveau)?);
     }
+    sections.extend(enc_carrefours(&ct, p.niveau)?);
     sections.push(tuile::compresser(Sec::Occupation, &occ, p.niveau)?);
     sections.push(enc_communes(&comm, &fr, &mer, cases_hors, codes, p.niveau)?);
     sections.extend(enc_lieux(&ct, p.niveau)?);
@@ -1030,7 +1128,9 @@ fn adjacence(comm: &[u16], codes: &[u32]) -> BTreeSet<(u32, u32)> {
 }
 
 /// Occupation du sol à 2 m : végétation, haies, eaux, estran ; hors commune, mer ou étranger.
-fn occupation(ct: &Cadre, comm: &[u16], etranger: &[bool; 100]) -> Vec<u8> {
+/// Occupation du sol à 2 m, et les cases de chaque pont de la tile (`ponts_t`) où l'eau a été
+/// mise sous son tablier.
+fn occupation(ct: &Cadre, comm: &[u16], etranger: &[bool; 100]) -> (Vec<u8>, Vec<Vec<u32>>) {
     let (d, i, w2) = (ct.d, ct.i, ct.w2);
     let mut occ = vec![0u8; 250_000];
     for &k in &ct.r.veg[i] {
@@ -1068,7 +1168,25 @@ fn occupation(ct: &Cadre, comm: &[u16], etranger: &[bool; 100]) -> Vec<u8> {
             occ[k] = if dehors(etranger, k) { OCC_ETRANGER } else { occ[k] | OCC_MER };
         }
     }
-    occ
+    // Eau sous les tabliers (C-09) : pour l'affichage ; sous un pont debout, le passage reste
+    // celui de la terre (P_TABLIER, B-05).
+    let sous_ponts = ct.r.ponts_t[i]
+        .iter()
+        .map(|&k| {
+            let mut cases = Vec::new();
+            tabliers::rasteriser(&ct.r.ponts[k as usize].coupes, w2, |a, b, bits| {
+                let c = b * 500 + a;
+                if occ[c] != OCC_ETRANGER {
+                    occ[c] |= bits;
+                    cases.push(c as u32);
+                }
+            });
+            cases.sort_unstable();
+            cases.dedup();
+            cases
+        })
+        .collect();
+    (occ, sous_ponts)
 }
 
 /// Composantes de la zone (passe 1) : franchissable hors mer, résumé par rapport aux routes ;
@@ -1121,6 +1239,14 @@ fn enc_reseau(ct: &Cadre, niveau: i32) -> Res<Option<Section>> {
         e.varint(ro.poids_dt as u64);
         e.varint(ro.hauteur_dm as u64);
         e.varint(ro.largeur_r_dm as u64);
+        e.u8(ro.classement);
+        e.string(&ro.numero);
+        for (t, s) in ro.cyclable {
+            e.u8(t);
+            e.u8(s);
+        }
+        e.u8(ro.bus);
+        enc_marques(&mut e, &r.marquage.routes[mo.src as usize], mo);
         enc_ligne(&mut e, &mo.pts, cx, cy, ro.pos_sol != 0);
     }
     let mut vs: Vec<&Morceau> = r.voies[i].iter().collect();
@@ -1136,6 +1262,7 @@ fn enc_reseau(ct: &Cadre, niveau: i32) -> Res<Option<Section>> {
         e.u8(v.pos_sol as u8);
         e.u8(v.electrifiee as u8);
         e.u8(v.voies);
+        e.varint(dm(mo.debut));
         enc_ligne(&mut e, &mo.pts, cx, cy, v.pos_sol != 0);
     }
     if !rs.is_empty() || !vs.is_empty() {
@@ -1144,13 +1271,49 @@ fn enc_reseau(ct: &Cadre, niveau: i32) -> Res<Option<Section>> {
     Ok(None)
 }
 
-/// Section des ponts de la tile, triés par identifiant.
-fn enc_ponts(ct: &Cadre, niveau: i32) -> Res<Section> {
+/// Abscisse ou longueur en décimètres.
+fn dm(v: f64) -> u64 {
+    (v * 10.0).round().max(0.0) as u64
+}
+
+/// Marques d'un morceau de route : son abscisse, la longueur et les bouts du tronçon, les zones
+/// de la ligne axiale qui touchent le morceau (C-09).
+fn enc_marques(e: &mut Ecrivain, mq: &marquage::Marques, mo: &Morceau) {
+    e.varint(dm(mo.debut));
+    let total = dm(mq.longueur);
+    e.varint(total);
+    for b in &mq.bouts {
+        e.varint(dm(b.marge).min(total));
+        e.u8(b.marques);
+    }
+    let (a, z) = (mo.debut, mo.debut + longueur(&mo.pts));
+    // En décimètres, disjointes et non vides (l'arrondi ne doit pas les faire se toucher).
+    let mut zs: Vec<(u64, u64, u8)> = Vec::new();
+    for x in mq.zones.iter().filter(|x| x.1 > a && x.0 < z) {
+        let de = dm(x.0).max(zs.last().map_or(0, |p| p.1));
+        let fin = dm(x.1).min(total);
+        if fin > de {
+            zs.push((de, fin, x.2));
+        }
+    }
+    e.varint(zs.len() as u64);
+    let mut fin = 0;
+    for (de, a, genre) in zs {
+        e.varint(de - fin);
+        e.varint(a - de);
+        e.u8(genre);
+        fin = a;
+    }
+}
+
+/// Section des ponts de la tile (tous ceux qu'elle touche, entiers), triés par identifiant ;
+/// `sous_ponts` : les cases d'eau sous chacun ([`occupation`]).
+fn enc_ponts(ct: &Cadre, sous_ponts: &[Vec<u32>], niveau: i32) -> Res<Section> {
     let mut e = Ecrivain::default();
-    let mut ps: Vec<&Pont> = ct.r.ponts[ct.i].iter().collect();
-    ps.sort_by_key(|p| p.id);
-    e.varint(ps.len() as u64);
-    for po in ps {
+    let ks = &ct.r.ponts_t[ct.i];
+    e.varint(ks.len() as u64);
+    for (&k, cases) in ks.iter().zip(sous_ponts) {
+        let po = &ct.r.ponts[k as usize];
         e.varint(po.id);
         e.varint((po.longueur * 10.0).round() as u64);
         e.varint(po.largeur_dm as u64);
@@ -1168,8 +1331,49 @@ fn enc_ponts(ct: &Cadre, niveau: i32) -> Res<Section> {
             pr = *id;
         }
         enc_geom(&mut e, &po.geom, ct.cx, ct.cy);
+        e.varint(po.tabliers.len() as u64);
+        for t in &po.tabliers {
+            e.varint(t.route);
+            e.u8(t.nature);
+            e.varint(t.largeur_dm as u64);
+            enc_ligne(&mut e, &t.ligne, ct.cx, ct.cy, true);
+        }
+        e.varint(cases.len() as u64);
+        let mut pr = 0;
+        for &c in cases {
+            e.varint(u64::from(c - pr));
+            pr = c;
+        }
     }
     tuile::compresser(Sec::Bridges, &e.buf, niveau)
+}
+
+/// Section des carrefours que la tile touche, entiers, triés par identifiant (C-09) ; aucune
+/// si elle n'en a pas.
+fn enc_carrefours(ct: &Cadre, niveau: i32) -> Res<Option<Section>> {
+    let ks = &ct.r.carrefours_t[ct.i];
+    if ks.is_empty() {
+        return Ok(None);
+    }
+    let mut e = Ecrivain::default();
+    e.varint(ks.len() as u64);
+    let mut pid = 0u64;
+    for &k in ks {
+        let c = &ct.r.marquage.carrefours[k as usize];
+        e.varint(c.id - pid);
+        pid = c.id;
+        e.u8(c.drapeaux);
+        e.u8(c.niveau as u8);
+        e.varint(c.contour.len() as u64);
+        let (mut px, mut py) = (0i64, 0i64);
+        for v in &c.contour {
+            let (x, y) = (q(v[0], ct.cx), q(v[1], ct.cy));
+            e.svarint(x - px);
+            e.svarint(y - py);
+            (px, py) = (x, y);
+        }
+    }
+    Ok(Some(tuile::compresser(Sec::Junctions, &e.buf, niveau)?))
 }
 
 /// Section des communes : fragments (code, cases, habitants), puis la carte des fragments à
@@ -1646,6 +1850,16 @@ pub fn executer(p: &Params) -> Res<()> {
 /// remplacent celles de la BD TOPO, et ses côtes proches sont gardées.
 fn lire_entrees(p: &Params) -> Res<(Donnees, Vec<Ligne>)> {
     let mut d = objets::lire(&p.gpkg)?;
+    let dep = match &p.relief {
+        Some(r) => depot::Depot::ouvrir(r, p.zone)?,
+        None => depot::Depot::default(),
+    };
+    let mut sonde = dep.sonde();
+    let b = crate::altitudes::combler(&mut d.routes, &mut d.voies, |x, y| sonde.altitude(x, y));
+    eprintln!(
+        "  altitudes inconnues : {} tronçons, {} points comblés ; sans altitude : {} tronçons, dont {} sur ouvrage",
+        b.troncons, b.points, b.sans_altitude, b.ouvrages_sans_altitude
+    );
     let mut cotes = Vec::new();
     if let Some(n) = &p.national {
         // Communes de la référence nationale : celles du département et des
