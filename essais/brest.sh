@@ -14,7 +14,8 @@
 #   essais/brest.sh verifier DOSSIER   entrées → tiles, comparées à l'empreinte attendue
 #
 # Une modification voulue de la sortie de la chaîne met à jour
-# essais/brest.empreinte dans la même PR, comme un test de référence.
+# essais/brest.empreinte dans la même PR, comme un test de référence ; toutes les empreintes
+# sont comparées avant d'échouer.
 set -euo pipefail
 
 ICI=$(cd "$(dirname "$0")" && pwd)
@@ -26,6 +27,23 @@ D=${2:?dossier de travail}
 BOITE=129,6821,163,6855
 TILES=$(for x in 144 145 146 147 148; do for y in 6836 6837 6838 6839 6840; do printf 'x%s_y%s,' "$x" "$y"; done; done)
 TILES=${TILES%,}
+
+# Lance une commande et compare l'empreinte qu'elle affiche (ligne « empreinte … ») à celle
+# d'essais/<fichier>.empreinte, sans s'arrêter : un seul passage de la CI donne toutes les
+# valeurs à mettre à jour. Une commande en échec est un écart.
+ECARTS=
+comparer() {
+  local nom=$1 fichier=$2 obtenue attendue
+  shift 2
+  attendue=$(tr -d '[:space:]' < "$ICI/$fichier.empreinte")
+  if ! obtenue=$("$@" | awk '$1 == "empreinte" { print $2 }'); then
+    obtenue="commande en échec"
+  fi
+  echo "$nom : $obtenue (attendu : $attendue)"
+  if [ "$obtenue" != "$attendue" ]; then
+    ECARTS="$ECARTS $nom"
+  fi
+}
 
 case $ETAPE in
   preparer)
@@ -51,50 +69,23 @@ case $ETAPE in
       --insee200 "$D/entrees/carreaux-200m.parquet" \
       --sortie "$D/sortie" --etiquette essai-brest --essai "$TILES"
     "$BIN/chaine" controle "$D/sortie"
-    obtenue=$(awk '$1 == "empreinte" { print $2 }' "$D/sortie/controles.txt")
-    attendue=$(tr -d '[:space:]' < "$ICI/brest.empreinte")
-    echo "empreinte obtenue : $obtenue"
-    echo "empreinte attendue : $attendue"
-    test "$obtenue" = "$attendue"
-    graphe=$("$BIN/chaine" graphe --sortie "$D/graphe.bin" "$D/sortie" | awk '$1 == "empreinte" { print $2 }')
-    attendue=$(tr -d '[:space:]' < "$ICI/brest-graphe.empreinte")
-    echo "graphe : $graphe (attendu : $attendue)"
-    test "$graphe" = "$attendue"
-    cch=$("$BIN/chaine" cch --graphe "$D/graphe.bin" --sortie "$D/cch.bin" | awk '$1 == "empreinte" { print $2 }')
-    attendue=$(tr -d '[:space:]' < "$ICI/brest-cch.empreinte")
-    echo "cch : $cch (attendu : $attendue)"
-    test "$cch" = "$attendue"
-    index=$("$BIN/chaine" index --sortie "$D/index.bin" "$D/sortie" | awk '$1 == "empreinte" { print $2 }')
-    attendue=$(tr -d '[:space:]' < "$ICI/brest-index.empreinte")
-    echo "index : $index (attendu : $attendue)"
-    test "$index" = "$attendue"
-    carte=$("$BIN/chaine" carte --sortie "$D/carte" "$D/sortie" | awk '$1 == "empreinte" { print $2 }')
-    attendue=$(tr -d '[:space:]' < "$ICI/brest-carte.empreinte")
-    echo "carte : $carte (attendu : $attendue)"
-    test "$carte" = "$attendue"
+    comparer tiles brest cat "$D/sortie/controles.txt"
+    comparer graphe brest-graphe "$BIN/chaine" graphe --sortie "$D/graphe.bin" "$D/sortie"
+    comparer cch brest-cch "$BIN/chaine" cch --graphe "$D/graphe.bin" --sortie "$D/cch.bin"
+    comparer index brest-index "$BIN/chaine" index --sortie "$D/index.bin" "$D/sortie"
+    comparer carte brest-carte "$BIN/chaine" carte --sortie "$D/carte" "$D/sortie"
     # La liste des paquets nomme les départements par leur dossier.
     mkdir -p "$D/depts" && ln -sfn ../sortie "$D/depts/D029"
-    paquets=$("$BIN/chaine" paquets --sortie "$D/paquets.bin" "$D/depts/D029" | awk '$1 == "empreinte" { print $2 }')
-    attendue=$(tr -d '[:space:]' < "$ICI/brest-paquets.empreinte")
-    echo "paquets : $paquets (attendu : $attendue)"
-    test "$paquets" = "$attendue"
-    monde=$("$BIN/chaine" monde --source "$D/entrees/ne_10m_land.shp" --sortie "$D/monde.bin" | awk '$1 == "empreinte" { print $2 }')
-    attendue=$(tr -d '[:space:]' < "$ICI/monde.empreinte")
-    echo "monde : $monde (attendu : $attendue)"
-    test "$monde" = "$attendue"
-    lieux=$("$BIN/chaine" lieux --sortie "$D/lieux.bin" "$D/sortie" | awk '$1 == "empreinte" { print $2 }')
-    attendue=$(tr -d '[:space:]' < "$ICI/brest-lieux.empreinte")
-    echo "lieux : $lieux (attendu : $attendue)"
-    test "$lieux" = "$attendue"
-    communes=$("$BIN/chaine" communes --sortie "$D/communes.bin" --national "$D/entrees/national-z0.bin" "$D/sortie" \
-      | awk '$1 == "empreinte" { print $2 }')
-    attendue=$(tr -d '[:space:]' < "$ICI/brest-communes.empreinte")
-    echo "communes : $communes (attendu : $attendue)"
-    test "$communes" = "$attendue"
-    fragments=$("$BIN/chaine" fragments --sortie "$D/fragments.bin" "$D/sortie" | awk '$1 == "empreinte" { print $2 }')
-    attendue=$(tr -d '[:space:]' < "$ICI/brest-fragments.empreinte")
-    echo "fragments : $fragments (attendu : $attendue)"
-    test "$fragments" = "$attendue"
+    comparer paquets brest-paquets "$BIN/chaine" paquets --sortie "$D/paquets.bin" "$D/depts/D029"
+    comparer monde monde "$BIN/chaine" monde --source "$D/entrees/ne_10m_land.shp" --sortie "$D/monde.bin"
+    comparer lieux brest-lieux "$BIN/chaine" lieux --sortie "$D/lieux.bin" "$D/sortie"
+    comparer communes brest-communes "$BIN/chaine" communes --sortie "$D/communes.bin" \
+      --national "$D/entrees/national-z0.bin" "$D/sortie"
+    comparer fragments brest-fragments "$BIN/chaine" fragments --sortie "$D/fragments.bin" "$D/sortie"
+    if [ -n "$ECARTS" ]; then
+      echo "empreintes différentes :$ECARTS" >&2
+      exit 1
+    fi
     ;;
   *)
     echo "étape inconnue : $ETAPE (preparer ou verifier)" >&2
