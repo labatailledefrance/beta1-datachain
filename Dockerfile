@@ -12,7 +12,7 @@ RUN --mount=type=cache,target=/root/.cargo/registry \
  && mkdir -p /opt/datachain \
  && cp target/release/datachain target/release/chaine target/release/sources /opt/datachain/
 
-FROM dhi.io/static:20250419-glibc-debian13@sha256:133e7708dab3dc8c84080758eb1b99ef63795ff39a8588d038db4d3c2abacfba
+FROM dhi.io/static:20250419-glibc-debian13@sha256:d0c4f2aa83bcc606bbad05545c3733ae4f78ce3fada63222df6ccecf08c4fb55
 # `datachain` lance `chaine` à côté de lui : mêmes binaires, même dossier.
 COPY --from=construction /opt/datachain /opt/datachain
 # Utilisateur « nonroot » de l'image de base, explicite.
