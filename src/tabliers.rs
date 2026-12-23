@@ -1,7 +1,8 @@
 //! Tabliers des ponts et eau dessous (C-09, B-05, porté de P-28).
 //!
 //! Le client dessine un pont **entier, une fois**, d'après son identifiant : chaque tile qu'il
-//! touche le reçoit avec l'axe entier des tronçons de route qu'il porte ([`Tablier`]).
+//! touche le reçoit avec l'axe entier des tronçons de route et des voies ferrées qu'il porte
+//! ([`Tablier`]).
 //!
 //! La BD TOPO troue les surfaces d'eau sous l'emprise des ponts, et la limite des communes y
 //! passe parfois sur le tablier : l'occupation y voyait de la terre (une bande claire sous les
@@ -9,6 +10,8 @@
 //! des deux côtés de la coupe est de l'eau, la coupe en prend la classe. Cette eau ne sert
 //! qu'à l'affichage : sous un pont debout, le passage reste celui de la terre
 //! (`beta1_common::tile::passage::P_TABLIER`).
+
+use beta1_common::tile::codes::DECK_RAILWAY;
 
 use crate::gpkg::{Geom, Ligne};
 use crate::raster::Fenetre;
@@ -20,16 +23,30 @@ const COTE: f64 = 4.0;
 /// L'eau déborde de l'emprise de tant de part et d'autre (m) : la règle du centre de case
 /// laisserait sinon un liseré de terre au bord de la surface d'eau trouée.
 const DEBORD: f64 = 1.0;
-/// Demi-largeur d'un tablier tiré d'un tronçon de largeur inconnue (m).
+/// Demi-largeur d'un tablier tiré d'un tronçon de largeur inconnue, et de chaque voie d'un
+/// tablier ferroviaire (m).
 const DEMI_DEFAUT: f64 = 2.5;
 
-/// Tablier d'un pont : un tronçon de route porté, son axe entier.
+/// Tablier d'un pont : un tronçon porté (route ou voie ferrée), son axe entier.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tablier {
     pub route: u64,
+    /// Nature du tronçon de route, ou `DECK_RAILWAY`.
     pub nature: u8,
+    /// Largeur de chaussée (dm, 0 : inconnue) ; d'une voie ferrée, son nombre de voies.
     pub largeur_dm: u16,
     pub ligne: Ligne,
+}
+
+impl Tablier {
+    /// Demi-largeur (m), pour l'eau dessous.
+    fn demi(&self) -> f64 {
+        match (self.nature, self.largeur_dm) {
+            (DECK_RAILWAY, voies) => DEMI_DEFAUT * f64::from(voies.max(1)),
+            (_, 0) => DEMI_DEFAUT,
+            (_, dm) => f64::from(dm) / 20.0,
+        }
+    }
 }
 
 /// Coupe en travers d'un pont, au-dessus de l'eau : de `de` à `a` (m) le long de `t`
@@ -123,7 +140,7 @@ pub fn coupes(geom: &Geom, tabliers: &[Tablier], eau_en: impl Fn([f64; 2]) -> u8
         }
         _ => {
             for tb in tabliers {
-                let demi = if tb.largeur_dm > 0 { f64::from(tb.largeur_dm) / 20.0 } else { DEMI_DEFAUT };
+                let demi = tb.demi();
                 for w in tb.ligne.windows(2) {
                     let (dx, dy) = (w[1][0] - w[0][0], w[1][1] - w[0][1]);
                     let d = dx.hypot(dy);
@@ -211,5 +228,10 @@ mod tests {
         let cs = coupes(&Geom::Vide, &[tb], |_| 64);
         assert_eq!(cs.len(), 10);
         assert!(cs.iter().all(|c| c.bits == 64 && (c.de + 4.0).abs() < 1e-9 && (c.a - 4.0).abs() < 1e-9));
+        // Deux voies ferrées : 5 m de part et d'autre de l'axe, et le débord.
+        let voie =
+            Tablier { route: 8, nature: DECK_RAILWAY, largeur_dm: 2, ligne: vec![[0.0, 0.0, 30.0], [0.0, 10.0, 30.0]] };
+        let cs = coupes(&Geom::Vide, &[voie], |_| 64);
+        assert!(cs.iter().all(|c| (c.de + 6.0).abs() < 1e-9 && (c.a - 6.0).abs() < 1e-9));
     }
 }

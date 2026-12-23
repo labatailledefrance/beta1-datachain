@@ -6,13 +6,14 @@
 //!
 //! Appelé par la [`chaine`](crate::chaine), dont il ne fait que lire les structures.
 
-use crate::chaine::{ETAPES_TILE, Fusion, Monde, P1, PaquetsEcrits, Params, Population, Repartition, Sortie};
+use crate::chaine::{ETAPES_TILE, Fusion, P1, PaquetsEcrits, Params, Population, Repartition, Sortie};
 use crate::depot;
 use crate::erreur::Res;
 use crate::geo::TileId;
 use crate::gpkg::longueur;
 use crate::mesure::Etapes;
 use crate::objets::{self, Donnees};
+use crate::rangement::Monde;
 use crate::tuile::{Ecrivain, Sec};
 use beta1_common::tile::codes::commune_code as code_num;
 use std::collections::{BTreeMap, BTreeSet};
