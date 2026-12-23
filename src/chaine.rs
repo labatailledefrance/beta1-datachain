@@ -1555,8 +1555,8 @@ fn lire_entrees(p: &Params) -> Res<(Donnees, Vec<Ligne>)> {
     let mut sonde = dep.sonde();
     let b = crate::altitudes::combler(&mut d.routes, &mut d.voies, |x, y| sonde.altitude(x, y));
     eprintln!(
-        "  altitudes inconnues : {} tronçons, {} points comblés ; sans altitude : {} tronçons, dont {} sur ouvrage",
-        b.troncons, b.points, b.sans_altitude, b.ouvrages_sans_altitude
+        "  altitudes : {} points d'ouvrage redressés ; inconnues : {} tronçons, {} points comblés ; sans altitude : {} tronçons, dont {} sur ouvrage",
+        b.redresses, b.troncons, b.points, b.sans_altitude, b.ouvrages_sans_altitude
     );
     let mut cotes = Vec::new();
     if let Some(n) = &p.national {
