@@ -1,6 +1,6 @@
 # beta1-datachain
 
-Chaîne de données de [La Bataille de France](https://labatailledefrance.fr), jeu vidéo open source de reconquête de la France face aux zombies, sur une carte à l'échelle 1:1. Elle transforme des données ouvertes (BD TOPO et RGE ALTI de l'IGN, carreaux de population de l'INSEE, terres de Natural Earth, prévisions ARPEGE de Météo-France, constantes de marée de FES2022) en fichiers prêts pour le jeu : la France découpée en **tiles** de 1 km (relief, bâtiments, routes et leurs marques, ponts, carrefours, occupation du sol, communes, population), le graphe routier national, la carte de fond, les lieux d'intérêt, les communes, la météo et les marées.
+Chaîne de données de [La Bataille de France](https://labatailledefrance.fr), jeu vidéo open source de reconquête de la France face aux zombies, sur une carte à l'échelle 1:1. Elle transforme des données ouvertes (BD TOPO et RGE ALTI de l'IGN, carreaux de population de l'INSEE, terres de Natural Earth, prévisions ARPEGE de Météo-France, constantes de marée de FES2022) en fichiers prêts pour le jeu : la France découpée en **tiles** de 1 km (relief, bâtiments, routes et leurs marques, ponts, carrefours, occupation du sol, communes, population), le graphe routier national, le réseau ferré, la carte de fond, les lieux d'intérêt, les communes, la météo et les marées.
 
 Sur le serveur du jeu, le chart Helm `game` ([beta1-helm](https://github.com/labatailledefrance/beta1-helm)) lance cette chaîne ; le [serveur de jeu](https://github.com/labatailledefrance/beta1-server) lit ses fichiers et le [client](https://github.com/labatailledefrance/beta1-client) les télécharge à la demande. Leurs formats sont définis dans [beta1-common](https://github.com/labatailledefrance/beta1-common), partagé par les trois.
 
@@ -56,7 +56,7 @@ Le manifeste les vérifie (taille, SHA-256) à chaque publication. Sans eux, `da
 
 ### `datachain`
 
-La publication complète, celle que lance le chart `game` : téléchargement des sources (le manifeste est compilé dans le binaire), un processus `chaine` par département, contrôle des raccords entre départements, puis graphe routier, carte, index, lieux, communes, fragments (communes et habitants de chaque tile) et marées. Le résultat est écrit dans `<tiles>/<publication>/`, marqué `COMPLET` à la fin ; relancé, `datachain` reprend où il s'était arrêté et réutilise ce qui n'a pas changé depuis une publication précédente. Le binaire `chaine` doit être dans le même dossier. Codes de sortie : 0 publication complète, 1 échec.
+La publication complète, celle que lance le chart `game` : téléchargement des sources (le manifeste est compilé dans le binaire), un processus `chaine` par département, contrôle des raccords entre départements, puis graphe routier, réseau ferré, carte, index, lieux, communes, fragments (communes et habitants de chaque tile) et marées. Le résultat est écrit dans `<tiles>/<publication>/`, marqué `COMPLET` à la fin ; relancé, `datachain` reprend où il s'était arrêté et réutilise ce qui n'a pas changé depuis une publication précédente. Le binaire `chaine` doit être dans le même dossier. Codes de sortie : 0 publication complète, 1 échec.
 
 | Option | Rôle | Défaut |
 |---|---|---|
@@ -81,6 +81,7 @@ La publication complète, celle que lance le chart `game` : téléchargement des
 | `departement …` | un département → paquets de tiles (options ci-dessous) |
 | `controle DOSSIER…` | relit les tiles avec les décodeurs du jeu : doublons, raccords entre départements |
 | `graphe --sortie FICHIER DOSSIER…`, `cch --graphe FICHIER --sortie FICHIER` | graphe routier national ; sa structure de recherche de chemin (CCH), lue telle quelle par le serveur |
+| `rails --sortie FICHIER DOSSIER…` | réseau ferré national, pour les trains : aiguillages, croisements et bouts de ligne, sans les voies de service sans issue |
 | `index`, `carte`, `paquets`, `lieux --sortie … DOSSIER…` | index national des tiles, carte de fond (pyramide de niveaux de zoom), liste des paquets de chaque département, lieux d'intérêt (tiles et `sources/lieux.csv`) |
 | `communes --sortie FICHIER --national FICHIER DOSSIER…` | communes du jeu : nom, voisines, mairie, centrale ou barrage, usine d'eau potable ; `--national` répétable, une référence par zone |
 | `fragments --sortie FICHIER DOSSIER…` | communes de chaque tile et leurs habitants (serveur : zombies par commune) |

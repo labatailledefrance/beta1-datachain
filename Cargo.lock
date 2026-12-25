@@ -116,8 +116,8 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
 name = "beta1-common"
-version = "0.73.0"
-source = "git+https://github.com/labatailledefrance/beta1-common?tag=v0.73.0#ba3fa9086306e74e270acc01226de7bc5915938b"
+version = "0.107.0"
+source = "git+https://github.com/labatailledefrance/beta1-common?tag=v0.107.0#05644e0251d4f0feb1cb713c0ed57c43c85051eb"
 dependencies = [
  "blake3",
  "libm",

@@ -48,6 +48,7 @@ pub mod paquets;
 pub mod ponts;
 pub mod population;
 pub mod portes;
+pub mod rails;
 pub mod rangement;
 pub mod rapports;
 pub mod raster;

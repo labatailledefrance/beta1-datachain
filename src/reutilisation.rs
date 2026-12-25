@@ -32,9 +32,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::cch::ligne;
 use crate::erreur::{Contexte, Res};
 use crate::manifeste::Source;
 use crate::orchestre::{self, publication_valide};
+use crate::rails;
 
 /// Version de la production d'un département : à monter quand sa sortie change
 /// sans que l'essai de Brest le voie (outre-mer, montagne…).
@@ -158,14 +160,22 @@ pub fn cle_ensemble(empreintes: &[(String, String)]) -> String {
 /// Publication complète (`COMPLET`), autre que `courante`, de clé d'ensemble
 /// `cle`, dont les fichiers [`ENSEMBLE`] sont là.
 pub fn trouver_ensemble(tiles: &Path, courante: &str, cle: &str) -> Option<PathBuf> {
+    complete(tiles, courante, cle, |p| ENSEMBLE.iter().all(|f| fichier(&p.join(f))))
+}
+
+/// La première publication complète, autre que `courante`, de clé d'ensemble `cle`, que retient `garder`.
+fn complete(tiles: &Path, courante: &str, cle: &str, garder: impl Fn(&Path) -> bool) -> Option<PathBuf> {
     let mut noms: Vec<String> =
         fs::read_dir(tiles).ok()?.filter_map(|e| e.ok()?.file_name().into_string().ok()).collect();
     noms.sort();
     noms.into_iter().filter(|n| publication_valide(n) && n != courante).map(|n| tiles.join(n)).find(|p| {
-        p.join("COMPLET").is_file()
-            && fs::read_to_string(p.join(FICHIER)).is_ok_and(|c| c.trim() == cle)
-            && ENSEMBLE.iter().all(|f| fs::symlink_metadata(p.join(f)).is_ok_and(|m| m.is_file()))
+        p.join("COMPLET").is_file() && fs::read_to_string(p.join(FICHIER)).is_ok_and(|c| c.trim() == cle) && garder(p)
     })
+}
+
+/// Un vrai fichier, pas un lien symbolique.
+fn fichier(p: &Path) -> bool {
+    fs::symlink_metadata(p).is_ok_and(|m| m.is_file())
 }
 
 /// Index national d'une publication complète, autre que `courante`, de clé
@@ -174,38 +184,32 @@ pub fn trouver_ensemble(tiles: &Path, courante: &str, cle: &str) -> Option<PathB
 /// publications d'avant l'index n'en ont pas, et leur contrôle et leur graphe
 /// restent repris. Un index d'une autre version du format est ignoré (relu).
 pub fn trouver_index(tiles: &Path, courante: &str, cle: &str) -> Option<PathBuf> {
-    let mut noms: Vec<String> =
-        fs::read_dir(tiles).ok()?.filter_map(|e| e.ok()?.file_name().into_string().ok()).collect();
-    noms.sort();
-    noms.into_iter()
-        .filter(|n| publication_valide(n) && n != courante)
-        .map(|n| tiles.join(n))
-        .find(|p| {
-            p.join("COMPLET").is_file()
-                && fs::read_to_string(p.join(FICHIER)).is_ok_and(|c| c.trim() == cle)
-                && fs::symlink_metadata(p.join("index.bin")).is_ok_and(|m| m.is_file())
-                && fs::read(p.join("index.bin")).is_ok_and(|b| beta1_common::index::NationalIndex::decode(&b).is_ok())
-        })
-        .map(|p| p.join("index.bin"))
+    let lisible = |p: &Path| {
+        let index = p.join("index.bin");
+        fichier(&index) && fs::read(index).is_ok_and(|b| beta1_common::index::NationalIndex::decode(&b).is_ok())
+    };
+    complete(tiles, courante, cle, lisible).map(|p| p.join("index.bin"))
+}
+
+/// Réseau ferré d'une publication complète, autre que `courante`, de clé d'ensemble `cle` : comme l'index, il ne
+/// dépend que des tiles. Repris s'il est de la version courante ([`rails::VERSION`]), que dit le manifeste.
+pub fn trouver_rails(tiles: &Path, courante: &str, cle: &str) -> Option<PathBuf> {
+    let version = rails::VERSION.to_string();
+    let a_jour = |p: &Path| {
+        let dite = fs::read_to_string(p.join("MANIFESTE")).ok().and_then(|m| ligne(&m, "rails-version"));
+        fichier(&p.join(rails::FICHIER)) && dite.as_ref() == Some(&version)
+    };
+    complete(tiles, courante, cle, a_jour).map(|p| p.join(rails::FICHIER))
 }
 
 /// Carte de fond d'une publication complète, autre que `courante`, de clé
 /// d'ensemble `cle` : comme l'index, elle ne dépend que des tiles. Reprise si
 /// elle est finie (`EMPREINTE`) et de la version courante (`version`).
 pub fn trouver_carte(tiles: &Path, courante: &str, cle: &str, version: &str) -> Option<PathBuf> {
-    let mut noms: Vec<String> =
-        fs::read_dir(tiles).ok()?.filter_map(|e| e.ok()?.file_name().into_string().ok()).collect();
-    noms.sort();
-    noms.into_iter()
-        .filter(|n| publication_valide(n) && n != courante)
-        .map(|n| tiles.join(n))
-        .find(|p| {
-            p.join("COMPLET").is_file()
-                && fs::read_to_string(p.join(FICHIER)).is_ok_and(|c| c.trim() == cle)
-                && fs::read_to_string(p.join("carte/VERSION")).is_ok_and(|v| v == version)
-                && p.join("carte/EMPREINTE").is_file()
-        })
-        .map(|p| p.join("carte"))
+    let finie = |p: &Path| {
+        fs::read_to_string(p.join("carte/VERSION")).is_ok_and(|v| v == version) && p.join("carte/EMPREINTE").is_file()
+    };
+    complete(tiles, courante, cle, finie).map(|p| p.join("carte"))
 }
 
 /// Reprend les fichiers [`ENSEMBLE`] de `src` dans `dst` par liens physiques
@@ -339,6 +343,11 @@ mod tests {
         fs::write(p.join("index.bin"), x.encode(|b| zstd::bulk::compress(b, 3).unwrap())).unwrap();
         assert_eq!(trouver_index(&r, "nouvelle", &c), Some(p.join("index.bin")));
         assert_eq!(trouver_index(&r, "nouvelle", "autre"), None);
+        // Réseau ferré : à part aussi, et de la même version.
+        fs::write(p.join(rails::FICHIER), "").unwrap();
+        assert_eq!(trouver_rails(&r, "nouvelle", &c), None, "version inconnue");
+        fs::write(p.join("MANIFESTE"), format!("rails ab\nrails-version {}\n", rails::VERSION)).unwrap();
+        assert_eq!(trouver_rails(&r, "nouvelle", &c), Some(p.join(rails::FICHIER)));
         // Carte : finie et de la même version seulement.
         fs::create_dir_all(p.join("carte/n0")).unwrap();
         assert_eq!(trouver_carte(&r, "nouvelle", &c, "carte 1\n"), None, "pas de version");
