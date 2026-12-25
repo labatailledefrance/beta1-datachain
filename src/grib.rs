@@ -9,7 +9,7 @@
 //!
 //! Pris en charge : grille en latitude et longitude régulière (gabarit 3.0),
 //! produit instantané ou statistique sur un intervalle (4.0, 4.8), compression
-//! CCSDS (5.42, [`crate::aec`]) ou simple (5.0), sans bitmap.
+//! CCSDS (5.42, [`crate::aec`]) ou simple (5.0), avec ou sans bitmap (le modèle de vagues n'a pas de valeur à terre).
 
 use crate::aec;
 use crate::erreur::{Erreur, Res};
@@ -70,7 +70,7 @@ impl GrilleLatLon {
     }
 }
 
-/// Champ décodé.
+/// Champ décodé ; un point sans valeur vaut NaN.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Champ {
     pub entete: Entete,
@@ -118,13 +118,18 @@ fn sections(b: &[u8]) -> Res<Vec<(u8, usize, usize)>> {
     Ok(v)
 }
 
-/// En-tête du message qui commence `b` (au moins jusqu'à la fin de la section 4,
-/// [`ENTETE`] octets suffisent pour Météo-France).
-pub fn entete(b: &[u8]) -> Res<Entete> {
+/// Longueur (octets) du message qui commence `b`, dont seize octets suffisent.
+pub fn longueur(b: &[u8]) -> Res<u64> {
     if b.get(..4) != Some(b"GRIB") || b.get(7) != Some(&2) {
         return Err("GRIB : pas un message GRIB2".into());
     }
-    let longueur = u64::from_be_bytes(be(b, 8)?);
+    Ok(u64::from_be_bytes(be(b, 8)?))
+}
+
+/// En-tête du message qui commence `b` (au moins jusqu'à la fin de la section 4,
+/// [`ENTETE`] octets suffisent pour Météo-France).
+pub fn entete(b: &[u8]) -> Res<Entete> {
+    let longueur = longueur(b)?;
     let discipline = b[6];
     let mut p = 16;
     while p + 5 <= b.len() {
@@ -178,6 +183,7 @@ pub fn decoder(b: &[u8]) -> Res<Champ> {
     }
     let mut grille = None;
     let mut rep = None;
+    let mut presents = None;
     let mut donnees = None;
     for (s, p, l) in sections(b)? {
         let x = b.get(p..p + l).ok_or("GRIB : section hors du message")?;
@@ -197,11 +203,11 @@ pub fn decoder(b: &[u8]) -> Res<Champ> {
                 });
             }
             5 => rep = Some(x),
-            6 => {
-                if x.get(5) != Some(&255) {
-                    return Err("GRIB : bitmap non prise en charge".into());
-                }
-            }
+            6 => match x.get(5) {
+                Some(255) => {}
+                Some(0) => presents = Some(&x[6..]),
+                _ => return Err("GRIB : bitmap non prise en charge".into()),
+            },
             7 => donnees = Some(&x[5..]),
             _ => {}
         }
@@ -210,7 +216,11 @@ pub fn decoder(b: &[u8]) -> Res<Champ> {
     let rep = rep.ok_or("GRIB : pas de section 5")?;
     let donnees = donnees.ok_or("GRIB : pas de section 7")?;
     let n = u32_(rep, 5)? as usize;
-    if n != grille.ni * grille.nj {
+    let attendus = match presents {
+        None => grille.ni * grille.nj,
+        Some(b) => (0..grille.ni * grille.nj).filter(|&k| bit(b, k)).count(),
+    };
+    if n != attendus {
         return Err("GRIB : nombre de points différent de la grille".into());
     }
     let gabarit = u16_(rep, 9)?;
@@ -246,16 +256,29 @@ pub fn decoder(b: &[u8]) -> Res<Champ> {
         }
     };
     let (deux_e, dix_d) = (2f64.powi(e), 10f64.powi(d));
-    let valeurs = entiers.into_iter().map(|x| ((f64::from(r) + f64::from(x) * deux_e) / dix_d) as f32).collect();
+    let mut lues = entiers.into_iter().map(|x| ((f64::from(r) + f64::from(x) * deux_e) / dix_d) as f32);
+    let valeurs = match presents {
+        None => lues.collect(),
+        Some(b) => (0..grille.ni * grille.nj)
+            .map(|k| if bit(b, k) { lues.next().unwrap_or(f32::NAN) } else { f32::NAN })
+            .collect(),
+    };
     Ok(Champ { entete, grille, valeurs })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// Le point `k` d'une bitmap a-t-il une valeur ?
+fn bit(b: &[u8], k: usize) -> bool {
+    b.get(k / 8).is_some_and(|o| o >> (7 - k % 8) & 1 == 1)
+}
 
-    /// Message GRIB2 d'essai : grille 3 × 2 globale grossière, compression simple sur 8 bits.
-    fn message(valeurs: &[u8]) -> Vec<u8> {
+/// Messages d'essai, pour les lecteurs de fichiers.
+#[cfg(test)]
+pub(crate) mod essai {
+    use super::Parametre;
+
+    /// Message d'essai du paramètre `p` à l'échéance `heure` : grille 3 × 2 grossière, compression simple sur 8 bits ;
+    /// `presents` : la bitmap des points qui ont une valeur, s'il en faut une.
+    pub fn message(p: Parametre, heure: u32, valeurs: &[u8], presents: Option<u8>) -> Vec<u8> {
         let mut s1 = vec![0u8; 21];
         s1[..4].copy_from_slice(&21u32.to_be_bytes());
         s1[4] = 1;
@@ -271,12 +294,11 @@ mod tests {
         let mut s4 = vec![0u8; 34];
         s4[..4].copy_from_slice(&34u32.to_be_bytes());
         s4[4] = 4;
-        s4[9] = 2;
-        s4[10] = 2;
+        (s4[9], s4[10]) = (p.categorie, p.numero);
         s4[17] = 1;
-        s4[18..22].copy_from_slice(&7u32.to_be_bytes());
-        s4[22] = 103;
-        s4[24..28].copy_from_slice(&10u32.to_be_bytes());
+        s4[18..22].copy_from_slice(&heure.to_be_bytes());
+        s4[22] = p.niveau;
+        s4[24..28].copy_from_slice(&p.hauteur.to_be_bytes());
         let mut s5 = vec![0u8; 21];
         s5[..4].copy_from_slice(&21u32.to_be_bytes());
         s5[4] = 5;
@@ -284,25 +306,37 @@ mod tests {
         s5[11..15].copy_from_slice(&(-10.0f32).to_be_bytes());
         s5[15..17].copy_from_slice(&0x8001u16.to_be_bytes()); // E = −1 : pas de 0,5
         s5[19] = 8;
-        let s6 = [0, 0, 0, 6, 6, 255];
+        let s6 = presents.map_or(vec![0, 0, 0, 6, 6, 255], |b| vec![0, 0, 0, 7, 6, 0, b]);
         let mut s7 = vec![0, 0, 0, 0, 7];
         s7.extend_from_slice(valeurs);
         let l7 = s7.len() as u32;
         s7[..4].copy_from_slice(&l7.to_be_bytes());
-        let corps: Vec<u8> = [s1, s3, s4, s5, s6.to_vec(), s7].concat();
+        let corps: Vec<u8> = [s1, s3, s4, s5, s6, s7].concat();
         let total = 16 + corps.len() as u64 + 4;
-        let mut m = b"GRIB\0\0\0\x02".to_vec();
+        let mut m = [b'G', b'R', b'I', b'B', 0, 0, p.discipline, 2].to_vec();
         m.extend_from_slice(&total.to_be_bytes());
         m.extend(corps);
         m.extend_from_slice(b"7777");
         m
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Vent à 10 m, vers l'est.
+    const VENT: Parametre = Parametre { discipline: 0, categorie: 2, numero: 2, niveau: 103, hauteur: 10 };
+
+    fn message(valeurs: &[u8]) -> Vec<u8> {
+        essai::message(VENT, 7, valeurs, None)
     }
 
     #[test]
     fn message_simple() {
         let m = message(&[0, 1, 2, 20, 40, 60]);
         let e = entete(&m[..m.len().min(ENTETE)]).unwrap();
-        assert_eq!(e.parametre, Parametre { discipline: 0, categorie: 2, numero: 2, niveau: 103, hauteur: 10 });
+        assert_eq!(e.parametre, VENT);
         assert_eq!((e.debut, e.fin, e.gabarit, e.longueur), (7, 7, 0, m.len() as u64));
         let c = decoder(&m).unwrap();
         assert_eq!(c.valeurs, vec![-10.0, -9.5, -9.0, 0.0, 10.0, 20.0]);
@@ -310,6 +344,16 @@ mod tests {
         // Ligne 2 (au sud, 49,5°), colonne 2 (0°).
         assert_eq!(c.grille.indice(49.5, 0.0), Some(5));
         assert_eq!(c.grille.indice(40.0, 0.0), None);
+    }
+
+    #[test]
+    fn des_points_sans_valeur() {
+        // Le deuxième et le cinquième points sont à terre.
+        let c = decoder(&essai::message(VENT, 7, &[0, 1, 2, 20], Some(0b1011_0100))).unwrap();
+        let v: Vec<Option<f32>> = c.valeurs.iter().map(|v| (!v.is_nan()).then_some(*v)).collect();
+        assert_eq!(v, [Some(-10.0), None, Some(-9.5), Some(-9.0), None, Some(0.0)]);
+        // Plus de valeurs que de points présents : refusé.
+        assert!(decoder(&essai::message(VENT, 7, &[0, 1, 2, 20, 40], Some(0b1011_0100))).is_err());
     }
 
     #[test]
