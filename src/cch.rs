@@ -116,7 +116,7 @@ pub fn executer(graphe: &Path, sortie: &Path) -> Res<String> {
 }
 
 /// Ligne `nom valeur` d'un MANIFESTE.
-fn ligne(manifeste: &str, nom: &str) -> Option<String> {
+pub(crate) fn ligne(manifeste: &str, nom: &str) -> Option<String> {
     manifeste.lines().find_map(|l| l.strip_prefix(nom)?.strip_prefix(' ').map(|v| v.trim().to_owned()))
 }
 

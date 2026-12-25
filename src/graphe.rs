@@ -37,7 +37,7 @@ use crate::tuile::{self, Sec};
 const Q: i64 = 16;
 
 /// Centre d'une tile, en 1/16 m globaux.
-fn centre_q(t: TileId) -> (i64, i64) {
+pub(crate) fn centre_q(t: TileId) -> (i64, i64) {
     ((t.ix as i64 * 1000 + 500) * Q, (t.iy as i64 * 1000 + 500) * Q)
 }
 
@@ -47,16 +47,16 @@ fn tile_de_q(x: i64, y: i64) -> TileId {
 }
 
 /// Coordonnée locale (m, exacte en f32 au 1/16 m) → entier global.
-fn global(v: f32, centre: i64) -> i64 {
+pub(crate) fn global(v: f32, centre: i64) -> i64 {
     (v as f64 * Q as f64).round() as i64 + centre
 }
 
-/// Morceau de route d'une tile (points globaux ; z en dm, 0 au sol).
+/// Morceau de tronçon d'une tile, route ou voie ferrée selon ses attributs `A` (points globaux ; z en dm, 0 au sol).
 #[derive(Clone, Debug)]
-pub struct Morceau {
+pub struct Morceau<A = RoadAttr> {
     pub id: u64,
     pub rang: u16,
-    pub attr: RoadAttr,
+    pub attr: A,
     pub pts: Vec<[i64; 3]>,
 }
 
@@ -152,9 +152,9 @@ fn lire_tile(b: &[u8]) -> Res<(Vec<Morceau>, Vec<Pont>)> {
     Ok((ms, ps))
 }
 
-/// Toutes les tiles des paquets d'un département (ordre indifférent : le
-/// graphe est canonique).
-fn lire_departement(dossier: &Path) -> Res<(Vec<Morceau>, Vec<Pont>)> {
+/// Ce que `lire` tire de chaque tile des paquets d'un département (ordre indifférent : ce qu'on en construit est
+/// canonique).
+pub(crate) fn lire_tiles<T: Send>(dossier: &Path, lire: impl Fn(&[u8]) -> Res<T> + Sync) -> Res<Vec<T>> {
     let pq = tuile::paquets(dossier)?;
     let mut par_fichier: BTreeMap<&PathBuf, Vec<(u64, usize)>> = BTreeMap::new();
     for (f, off, n) in pq.index.values() {
@@ -168,13 +168,18 @@ fn lire_departement(dossier: &Path) -> Res<(Vec<Morceau>, Vec<Pont>)> {
                 .map(|&(off, n)| {
                     let t =
                         b.get(off as usize..off as usize + n).ctx(format!("{} : tile hors du paquet", f.display()))?;
-                    lire_tile(t).ctx(f.display())
+                    lire(t).ctx(f.display())
                 })
                 .collect::<Res<Vec<_>>>()
         })
         .collect::<Res<Vec<_>>>()?;
+    Ok(lus.into_iter().flatten().collect())
+}
+
+/// Routes carrossables et ponts d'un département.
+fn lire_departement(dossier: &Path) -> Res<(Vec<Morceau>, Vec<Pont>)> {
     let (mut ms, mut ps) = (Vec::new(), Vec::new());
-    for (m, p) in lus.into_iter().flatten() {
+    for (m, p) in lire_tiles(dossier, lire_tile)? {
         ms.extend(m);
         ps.extend(p);
     }
@@ -183,11 +188,11 @@ fn lire_departement(dossier: &Path) -> Res<(Vec<Morceau>, Vec<Pont>)> {
 
 /// Fragment recousu d'un tronçon : rangs r0..=r1, points globaux.
 #[derive(Clone, Debug)]
-pub struct Fragment {
+pub struct Fragment<A = RoadAttr> {
     pub id: u64,
     pub r0: u16,
     pub r1: u16,
-    pub attr: RoadAttr,
+    pub attr: A,
     pub pts: Vec<[i64; 3]>,
 }
 
@@ -210,15 +215,15 @@ pub struct StatsRecousure {
     pub attr_differents: usize,
 }
 
-pub fn de_morceaux(ms: Vec<Morceau>) -> Vec<Fragment> {
+pub fn de_morceaux<A>(ms: Vec<Morceau<A>>) -> Vec<Fragment<A>> {
     ms.into_iter().map(|m| Fragment { id: m.id, r0: m.rang, r1: m.rang, attr: m.attr, pts: m.pts }).collect()
 }
 
 /// Recoud des fragments : résultat canonique (trié par identifiant, rang).
-pub fn recoudre(mut fs: Vec<Fragment>) -> (Vec<Fragment>, StatsRecousure) {
+pub fn recoudre<A: PartialEq>(mut fs: Vec<Fragment<A>>) -> (Vec<Fragment<A>>, StatsRecousure) {
     let mut st = StatsRecousure { entree: fs.len(), ..Default::default() };
     fs.sort_by(|a, b| (a.id, a.r0, &a.pts).cmp(&(b.id, b.r0, &b.pts)));
-    let mut out: Vec<Fragment> = Vec::with_capacity(fs.len());
+    let mut out: Vec<Fragment<A>> = Vec::with_capacity(fs.len());
     for f in fs {
         if let Some(p) = out.last_mut()
             && p.id == f.id

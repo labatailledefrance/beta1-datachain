@@ -8,6 +8,7 @@
 //! chaine controle DOSSIER…
 //! chaine graphe --sortie graphe.bin DOSSIER…
 //! chaine cch --graphe graphe.bin --sortie cch.bin
+//! chaine rails --sortie rails.bin DOSSIER…
 //! chaine index --sortie index.bin DOSSIER…
 //! chaine carte --sortie carte DOSSIER…
 //! chaine paquets --sortie paquets.bin DOSSIER…
@@ -27,7 +28,7 @@ use beta1_datachain::erreur::{Contexte, Res};
 use beta1_datachain::geo::TileId;
 use beta1_datachain::{
     carte, cch, chaine, communes, controle, depot, fragments, graphe, index, lieux, marees, meteo, monde, national,
-    paquets, relief,
+    paquets, rails, relief,
 };
 use clap::{Args, Parser, Subcommand};
 
@@ -73,6 +74,12 @@ enum Commande {
     Controle { dossiers: Vec<PathBuf> },
     /// Départements produits → graphe routier national (ordre CCH compris).
     Graphe {
+        #[arg(long)]
+        sortie: PathBuf,
+        dossiers: Vec<PathBuf>,
+    },
+    /// Départements produits → réseau ferré national.
+    Rails {
         #[arg(long)]
         sortie: PathBuf,
         dossiers: Vec<PathBuf>,
@@ -282,6 +289,9 @@ fn executer(cli: Cli) -> Res<ExitCode> {
         }
         Commande::Graphe { sortie, dossiers } => {
             println!("empreinte {}", graphe::executer(&dossiers, &sortie)?);
+        }
+        Commande::Rails { sortie, dossiers } => {
+            println!("empreinte {}", rails::executer(&dossiers, &sortie)?);
         }
         Commande::Cch { graphe, sortie } => {
             println!("empreinte {}", cch::executer(&graphe, &sortie)?);

@@ -23,6 +23,7 @@ use beta1_datachain::erreur::{Contexte, Erreur, Res};
 use beta1_datachain::manifeste::{self, Source};
 use beta1_datachain::nettoyage;
 use beta1_datachain::orchestre::{self, Edition, Plan};
+use beta1_datachain::rails;
 use beta1_datachain::reutilisation;
 use beta1_datachain::telechargement::{self, Options};
 use clap::Parser;
@@ -237,30 +238,23 @@ fn executer(cli: &Cli) -> Res<()> {
         .map(|d| Ok((d.clone(), empreinte(&travail.join("departements").join(d))?)))
         .collect::<Res<_>>()?;
     let cle_ensemble = reutilisation::cle_ensemble(&empreintes);
-    let graphe = travail.join("graphe.bin");
+    let dossiers: Vec<PathBuf> = plan.departements.keys().map(|d| travail.join("departements").join(d)).collect();
+    let tirage = Tirage { chaine: &chaine, travail: &travail, journaux: &journaux, dossiers: &dossiers };
+    let tous_les_threads = cli.processus * cli.threads;
     if let Some(src) = reutilisation::trouver_ensemble(&cli.tiles, &cli.publication, &cle_ensemble) {
         reutilisation::lier_ensemble(&src, &travail)?;
         journal(&format!("contrôle et graphe : repris de {}", src.display()));
     } else {
         // 5. Contrôle croisé : décodage, doublons, raccords entre départements.
         let mut a = vec!["controle".into()];
-        a.extend(plan.departements.keys().map(|d| arg(&travail.join("departements").join(d))));
+        a.extend(dossiers.iter().map(|d| arg(d)));
         executer_commande(&chaine, &a, &journaux.join("controle.log"), cli.threads)
             .map_err(|e| Erreur(format!("contrôle non conforme ({e}) : voir journaux/controle.log")))?;
         journal("contrôle : CONFORME");
-
-        // 6. Graphe routier national, ordre CCH compris : un seul processus, tous les threads.
-        if !graphe.exists() {
-            let mut a = vec!["graphe".into(), "--sortie".into(), arg(&graphe)];
-            a.extend(plan.departements.keys().map(|d| arg(&travail.join("departements").join(d))));
-            let t = Instant::now();
-            executer_commande(&chaine, &a, &journaux.join("graphe.log"), cli.processus * cli.threads)?;
-            journal(&format!("graphe : {:.0} s", t.elapsed().as_secs_f64()));
-        }
     }
-    let b = fs::read(&graphe).ctx(graphe.display())?;
-    let empreinte_graphe = blake3::hash(&b).to_hex()[..16].to_string();
-    drop(b);
+    // 6. Graphe routier national, ordre CCH compris : un seul processus, tous les threads.
+    let graphe = travail.join("graphe.bin");
+    let empreinte_graphe = tirage.fichier("graphe", "graphe.bin", || None, tous_les_threads)?;
 
     // 6 bis. Structure CCH du graphe, relue par mmap au serveur : reprise d'une
     // publication complète de même graphe, sinon construite (France : ~20 s).
@@ -272,32 +266,23 @@ fn executer(cli: &Cli) -> Res<()> {
         } else {
             let a = vec!["cch".into(), "--graphe".into(), arg(&graphe), "--sortie".into(), arg(&fichier_cch)];
             let t = Instant::now();
-            executer_commande(&chaine, &a, &journaux.join("cch.log"), cli.processus * cli.threads)?;
+            executer_commande(&chaine, &a, &journaux.join("cch.log"), tous_les_threads)?;
             journal(&format!("cch : {:.0} s", t.elapsed().as_secs_f64()));
         }
     }
     let empreinte_cch = cch::empreinte(&fichier_cch)?;
 
     // 7. Index national des tiles (en-têtes) : repris d'une publication de même
-    // clé d'ensemble qui l'a, sinon lu (une lecture de 26 octets par tile).
+    // clé d'ensemble qui l'a, sinon lu (une lecture de 26 octets par tile). Un seul
+    // thread : sur les disques de srv, la tête de lecture suit l'ordre des décalages
+    // (France à froid : 414 s ; à 2 threads, plus de deux fois plus lent).
     let index = travail.join("index.bin");
-    if !index.exists() {
-        if let Some(src) = reutilisation::trouver_index(&cli.tiles, &cli.publication, &cle_ensemble) {
-            fs::hard_link(&src, &index).ctx(index.display())?;
-            journal(&format!("index : repris de {}", src.display()));
-        } else {
-            let mut a = vec!["index".into(), "--sortie".into(), arg(&index)];
-            a.extend(plan.departements.keys().map(|d| arg(&travail.join("departements").join(d))));
-            let t = Instant::now();
-            // Un seul thread : sur les disques de srv, la tête de lecture suit l'ordre des
-            // décalages (France à froid : 414 s ; à 2 threads, plus de deux fois plus lent).
-            executer_commande(&chaine, &a, &journaux.join("index.log"), 1)?;
-            journal(&format!("index : {:.0} s", t.elapsed().as_secs_f64()));
-        }
-    }
-    let b = fs::read(&index).ctx(index.display())?;
-    let empreinte_index = blake3::hash(&b).to_hex()[..16].to_string();
-    drop(b);
+    let deja = || reutilisation::trouver_index(&cli.tiles, &cli.publication, &cle_ensemble);
+    let empreinte_index = tirage.fichier("index", "index.bin", deja, 1)?;
+
+    // 7 bis. Réseau ferré national : de même, tiré des tiles.
+    let deja = || reutilisation::trouver_rails(&cli.tiles, &cli.publication, &cle_ensemble);
+    let empreinte_rails = tirage.fichier("rails", rails::FICHIER, deja, tous_les_threads)?;
 
     // 8. Carte de fond (pyramide) : reprise d'une publication de même clé
     // d'ensemble et de même version de la carte, sinon calculée.
@@ -310,9 +295,9 @@ fn executer(cli: &Cli) -> Res<()> {
             journal(&format!("carte : reprise de {}", src.display()));
         } else {
             let mut a = vec!["carte".into(), "--sortie".into(), arg(&carte)];
-            a.extend(plan.departements.keys().map(|d| arg(&travail.join("departements").join(d))));
+            a.extend(dossiers.iter().map(|d| arg(d)));
             let t = Instant::now();
-            executer_commande(&chaine, &a, &journaux.join("carte.log"), cli.processus * cli.threads)?;
+            executer_commande(&chaine, &a, &journaux.join("carte.log"), tous_les_threads)?;
             journal(&format!("carte : {:.0} s", t.elapsed().as_secs_f64()));
         }
     }
@@ -322,7 +307,6 @@ fn executer(cli: &Cli) -> Res<()> {
     // 9. Liste des paquets et masque du monde (client) : quelques secondes,
     // recalculés à chaque publication.
     let paquets = travail.join("paquets.bin");
-    let dossiers: Vec<PathBuf> = plan.departements.keys().map(|d| travail.join("departements").join(d)).collect();
     let empreinte_paquets = beta1_datachain::paquets::executer(&dossiers, &paquets)?;
     let terres = plan.terres.as_ref().ctx("terres de Natural Earth absentes du manifeste")?;
     let empreinte_monde = beta1_datachain::monde::executer(terres, &travail.join("monde.bin"))?;
@@ -352,7 +336,7 @@ fn executer(cli: &Cli) -> Res<()> {
             a.push("--fes".into());
             a.extend(plan.fes.iter().map(|f| arg(f)));
             let t = Instant::now();
-            executer_commande(&chaine, &a, &journaux.join("marees.log"), cli.processus * cli.threads)?;
+            executer_commande(&chaine, &a, &journaux.join("marees.log"), tous_les_threads)?;
             journal(&format!("marées : {:.0} s", t.elapsed().as_secs_f64()));
         }
         let b = fs::read(&sortie).ctx(sortie.display())?;
@@ -367,6 +351,7 @@ fn executer(cli: &Cli) -> Res<()> {
     m.push_str(&format!("graphe {empreinte_graphe}\n"));
     m.push_str(&format!("cch {empreinte_cch}\n"));
     m.push_str(&format!("index {empreinte_index}\n"));
+    m.push_str(&format!("rails {empreinte_rails}\nrails-version {}\n", rails::VERSION));
     m.push_str(&format!("carte {empreinte_carte}\n"));
     m.push_str(&format!("paquets {empreinte_paquets}\n"));
     m.push_str(&format!("monde {empreinte_monde}\n"));
@@ -382,6 +367,43 @@ fn executer(cli: &Cli) -> Res<()> {
     fs::rename(&travail, &fin).ctx(fin.display())?;
     nettoyer(cli);
     Ok(())
+}
+
+/// Ce qui se tire des tiles de tous les départements : le binaire `chaine`, la publication en cours et ses
+/// journaux, les départements.
+struct Tirage<'a> {
+    chaine: &'a Path,
+    travail: &'a Path,
+    journaux: &'a Path,
+    dossiers: &'a [PathBuf],
+}
+
+impl Tirage<'_> {
+    /// Le fichier national `nom`, que rend `chaine <commande>` : celui d'un passage précédent, sinon repris de la
+    /// publication que trouve `deja`, sinon tiré des tiles. Rend son empreinte.
+    fn fichier(
+        &self,
+        commande: &str,
+        nom: &str,
+        deja: impl FnOnce() -> Option<PathBuf>,
+        threads: usize,
+    ) -> Res<String> {
+        let sortie = self.travail.join(nom);
+        if !sortie.exists() {
+            if let Some(src) = deja() {
+                fs::hard_link(&src, &sortie).ctx(sortie.display())?;
+                journal(&format!("{commande} : repris de {}", src.display()));
+            } else {
+                let mut a = vec![commande.to_owned(), "--sortie".into(), arg(&sortie)];
+                a.extend(self.dossiers.iter().map(|d| arg(d)));
+                let t = Instant::now();
+                executer_commande(self.chaine, &a, &self.journaux.join(format!("{commande}.log")), threads)?;
+                journal(&format!("{commande} : {:.0} s", t.elapsed().as_secs_f64()));
+            }
+        }
+        let b = fs::read(&sortie).ctx(sortie.display())?;
+        Ok(blake3::hash(&b).to_hex()[..16].to_string())
+    }
 }
 
 /// `--adopter` : clés des départements terminés d'une publication existante
