@@ -1,6 +1,6 @@
 # beta1-datachain
 
-Chaîne de données de [La Bataille de France](https://labatailledefrance.fr), jeu vidéo open source de reconquête de la France face aux zombies, sur une carte à l'échelle 1:1. Elle transforme des données ouvertes (BD TOPO et RGE ALTI de l'IGN, carreaux de population de l'INSEE, terres de Natural Earth, prévisions ARPEGE de Météo-France, constantes de marée de FES2022) en fichiers prêts pour le jeu : la France découpée en **tiles** de 1 km (relief, bâtiments, routes et leurs marques, ponts, carrefours, occupation du sol, communes, population), le graphe routier national, le réseau ferré, la carte de fond, les lieux d'intérêt, les communes, la météo et les marées.
+Chaîne de données de [La Bataille de France](https://labatailledefrance.fr), jeu vidéo open source de reconquête de la France face aux zombies, sur une carte à l'échelle 1:1. Elle transforme des données ouvertes (BD TOPO et RGE ALTI de l'IGN, carreaux de population de l'INSEE, terres de Natural Earth, prévisions ARPEGE et MFWAM de Météo-France, constantes de marée de FES2022) en fichiers prêts pour le jeu : la France découpée en **tiles** de 1 km (relief, bâtiments, routes et leurs marques, ponts, carrefours, occupation du sol, communes, population), le graphe routier national, le réseau ferré, la carte de fond, les lieux d'intérêt, les communes, la météo et les marées.
 
 Sur le serveur du jeu, le chart Helm `game` ([beta1-helm](https://github.com/labatailledefrance/beta1-helm)) lance cette chaîne ; le [serveur de jeu](https://github.com/labatailledefrance/beta1-server) lit ses fichiers et le [client](https://github.com/labatailledefrance/beta1-client) les télécharge à la demande. Leurs formats sont définis dans [beta1-common](https://github.com/labatailledefrance/beta1-common), partagé par les trois.
 
@@ -88,7 +88,7 @@ La publication complète, celle que lance le chart `game` : téléchargement des
 | `monde --source SHP --sortie FICHIER` | terres de Natural Earth → masque des terres du globe |
 | `marees --fes FICHIER… --index FICHIER --sortie FICHIER` | constantes de FES2022 (`.nc` ou `.nc.xz`, ou leurs dossiers) → marées des tiles côtières de l'index : amplitude et phase de 34 ondes, plus haute et plus basse mer sur 19 ans |
 | `annuaire --marees FICHIER --tile x146_y6838 [--zone 0] --de AAAA-MM-JJ [--jours N]` | pleines et basses mers d'une tile (heures UTC), à comparer à un annuaire des marées |
-| `meteo --sortie DOSSIER [--connexions 8] [--heures 48]` | dernier run d'ARPEGE → `<sortie>/meteo.bin`, échéances horaires jusqu'à `--heures` (48 au plus), `--connexions` téléchargements simultanés ; lancée toutes les heures par le chart `game` |
+| `meteo --sortie DOSSIER [--connexions 8] [--heures 48]` | dernier run d'ARPEGE (temps au sol, nuages par étage, plafond, vent en altitude) et du modèle de vagues MFWAM → `<sortie>/meteo.bin`, échéances horaires jusqu'à `--heures` (48 au plus), `--connexions` téléchargements simultanés (≈ 560 Mo par run, rien si le dernier est déjà là) ; lancée toutes les heures par le chart `game` |
 
 Chaque sous-commande donne ses options avec `--help` (`chaine departement --help`…) : `datachain` les appelle lui-même, on ne les lance à la main que pour refaire ou déboguer une étape.
 

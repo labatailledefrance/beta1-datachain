@@ -1,39 +1,48 @@
 //! `chaine meteo` : prévisions réelles de Météo-France → `meteo.bin` (A-11).
 //!
-//! Source : modèle global **ARPEGE** au quart de degré, paquet de surface
-//! `SP1`, publié en données ouvertes sans jeton (Licence Ouverte 2.0) sur le
-//! stockage objet de Météo-France (`meteofrance-pnt`). Quatre runs par jour
-//! (0, 6, 12 et 18 h UTC), échéances horaires ; on prend les 48 premières
-//! heures (deux fichiers de 270 Mo environ).
+//! Source : modèle global **ARPEGE** au quart de degré, publié en données
+//! ouvertes sans jeton (Licence Ouverte 2.0) sur le stockage objet de
+//! Météo-France (`meteofrance-pnt`). Quatre runs par jour (0, 6, 12 et 18 h
+//! UTC), échéances horaires ; on prend les 48 premières heures, dans quatre
+//! **paquets** ([`PAQUETS`]) : le temps au sol, la nébulosité de chaque étage,
+//! celle de chaque hauteur (d'où le plafond) et le vent en altitude. Le modèle de
+//! vagues y ajoute l'état de la mer ([`mer`]).
 //!
-//! On ne télécharge pas les fichiers entiers : on lit l'en-tête de chaque
-//! message par plage HTTP, puis seulement les messages des paramètres utiles
-//! (environ 280 Mo par run, le globe entier ; les messages GRIB ne se
-//! découpent pas). Le résultat garde une grille par territoire du jeu.
+//! On ne télécharge pas les fichiers entiers, dont les plus gros pèsent deux
+//! gigaoctets et demi : on lit les en-têtes de leurs messages, puis seulement les
+//! messages utiles ([`paquets`] ; environ 560 Mo par run, le globe entier : les
+//! messages GRIB ne se découpent pas). Le résultat garde une grille par territoire
+//! du jeu.
 //!
 //! Lancé par le CronJob `meteo` du chart `game`, toutes les heures : rien
 //! n'est écrit si `meteo.bin` porte déjà le dernier run publié.
 
+use std::collections::BTreeMap;
 use std::fs;
-use std::io::Read;
 use std::path::Path;
-use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use beta1_common::meteo::{Grille, Mesure, Prevision};
+use beta1_common::protocol::ETAGES;
 use ureq::Agent;
 
 use crate::erreur::{Contexte, Erreur, Res};
-use crate::grib::{self, Champ, Parametre};
-use crate::telechargement::AGENT_HTTP;
+use crate::grib::{Champ, Parametre};
+
+mod mer;
+mod paquets;
+
+use paquets::Recu;
 
 /// Stockage objet des prévisions de Météo-France.
 pub const BASE: &str = "https://meteofrance-pnt.s3.rbx.io.cloud.ovh.net/pnt";
-/// Fichiers du paquet SP1 d'ARPEGE 0,25° : (plage d'échéances, première, dernière).
+/// Fichiers d'un paquet d'ARPEGE 0,25° : (plage d'échéances, première, dernière).
 const FICHIERS: [(&str, u32, u32); 2] = [("000H024H", 0, 24), ("025H048H", 25, 48)];
 /// Échéances gardées : 0 à 48 h.
 pub const ECHEANCES: usize = 49;
 const HEURE_MS: i64 = 3_600_000;
+/// Écart entre deux runs (ms).
+const SIX_HEURES: i64 = 6 * HEURE_MS;
 
 /// Grilles des territoires, au quart de degré (millièmes de degré) : métropole et
 /// Corse, Antilles, Guyane, La Réunion, Mayotte, Saint-Pierre-et-Miquelon.
@@ -46,54 +55,101 @@ pub const GRILLES: [Grille; 6] = [
     Grille { sud: 46_250, ouest: -57_000, pas: 250, lignes: 6, colonnes: 7 },
 ];
 
-/// Paramètres lus (tables WMO 4.2, niveau : 103 = hauteur au-dessus du sol, 1 = surface).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Champ_ {
-    VentU,
-    VentV,
+/// Ce que porte un champ d'ARPEGE.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Quoi {
+    /// Vent à 10 m, vers l'est (0) ou vers le nord (1).
+    Vent(u8),
     Rafales,
     Temperature,
     Humidite,
+    /// Nébulosité totale.
     Nuages,
+    /// Précipitations, cumulées depuis le run.
     Precipitations,
+    /// Neige, cumulée depuis le run.
     Neige,
+    /// Nébulosité d'un étage : bas, moyen, haut.
+    Etage(u8),
+    /// Nébulosité à la hauteur [`HAUTEURS`]`[k]`.
+    AHauteur(u8),
+    /// Vent d'un étage, vers l'est (0) ou vers le nord (1).
+    VentEtage(u8, u8),
 }
 
-const PARAMETRES: [(Champ_, Parametre); 8] = [
-    (Champ_::VentU, Parametre { discipline: 0, categorie: 2, numero: 2, niveau: 103, hauteur: 10 }),
-    (Champ_::VentV, Parametre { discipline: 0, categorie: 2, numero: 3, niveau: 103, hauteur: 10 }),
-    (Champ_::Rafales, Parametre { discipline: 0, categorie: 2, numero: 22, niveau: 103, hauteur: 10 }),
-    (Champ_::Temperature, Parametre { discipline: 0, categorie: 0, numero: 0, niveau: 103, hauteur: 2 }),
-    (Champ_::Humidite, Parametre { discipline: 0, categorie: 1, numero: 1, niveau: 103, hauteur: 2 }),
-    (Champ_::Nuages, Parametre { discipline: 0, categorie: 6, numero: 1, niveau: 1, hauteur: 0 }),
-    (Champ_::Precipitations, Parametre { discipline: 0, categorie: 1, numero: 52, niveau: 1, hauteur: 0 }),
-    (Champ_::Neige, Parametre { discipline: 0, categorie: 1, numero: 66, niveau: 1, hauteur: 0 }),
+/// Paramètre de la discipline 0 (météorologie), tables WMO 4.2 et 4.5 : niveau 1 = surface, 100 = pression (Pa),
+/// 103 = hauteur au-dessus du sol (m).
+const fn parametre(categorie: u8, numero: u8, niveau: u8, hauteur: u32) -> Parametre {
+    Parametre { discipline: 0, categorie, numero, niveau, hauteur }
+}
+
+/// Hauteurs (m) où l'on regarde s'il y a des nuages, du sol à 3 000 m : de quoi placer le plafond.
+const HAUTEURS: [u32; 9] = [50, 100, 200, 375, 625, 1000, 1500, 2000, 3000];
+
+/// Heures entre deux échéances du vent en altitude : il change lentement.
+const PAS_VENT: u32 = 3;
+
+/// Un paquet : son nom, les champs qu'on y prend, et les heures entre deux échéances gardées.
+struct Paquet {
+    nom: &'static str,
+    champs: &'static [(Quoi, Parametre)],
+    pas: u32,
+}
+
+/// Paquets lus.
+const PAQUETS: [Paquet; 4] = [
+    Paquet {
+        nom: "SP1",
+        champs: &[
+            (Quoi::Vent(0), parametre(2, 2, 103, 10)),
+            (Quoi::Vent(1), parametre(2, 3, 103, 10)),
+            (Quoi::Rafales, parametre(2, 22, 103, 10)),
+            (Quoi::Temperature, parametre(0, 0, 103, 2)),
+            (Quoi::Humidite, parametre(1, 1, 103, 2)),
+            (Quoi::Nuages, parametre(6, 1, 1, 0)),
+            (Quoi::Precipitations, parametre(1, 52, 1, 0)),
+            (Quoi::Neige, parametre(1, 66, 1, 0)),
+        ],
+        pas: 1,
+    },
+    Paquet {
+        nom: "SP2",
+        champs: &[
+            (Quoi::Etage(0), parametre(6, 3, 1, 0)),
+            (Quoi::Etage(1), parametre(6, 4, 1, 0)),
+            (Quoi::Etage(2), parametre(6, 5, 1, 0)),
+        ],
+        pas: 1,
+    },
+    Paquet {
+        nom: "HP2",
+        champs: &[
+            (Quoi::AHauteur(0), parametre(6, 32, 103, HAUTEURS[0])),
+            (Quoi::AHauteur(1), parametre(6, 32, 103, HAUTEURS[1])),
+            (Quoi::AHauteur(2), parametre(6, 32, 103, HAUTEURS[2])),
+            (Quoi::AHauteur(3), parametre(6, 32, 103, HAUTEURS[3])),
+            (Quoi::AHauteur(4), parametre(6, 32, 103, HAUTEURS[4])),
+            (Quoi::AHauteur(5), parametre(6, 32, 103, HAUTEURS[5])),
+            (Quoi::AHauteur(6), parametre(6, 32, 103, HAUTEURS[6])),
+            (Quoi::AHauteur(7), parametre(6, 32, 103, HAUTEURS[7])),
+            (Quoi::AHauteur(8), parametre(6, 32, 103, HAUTEURS[8])),
+        ],
+        pas: 1,
+    },
+    // Les niveaux de pression des hauteurs de `HAUTEURS_VENT` : 850, 500 et 250 hPa.
+    Paquet {
+        nom: "IP1",
+        champs: &[
+            (Quoi::VentEtage(0, 0), parametre(2, 2, 100, 85_000)),
+            (Quoi::VentEtage(0, 1), parametre(2, 3, 100, 85_000)),
+            (Quoi::VentEtage(1, 0), parametre(2, 2, 100, 50_000)),
+            (Quoi::VentEtage(1, 1), parametre(2, 3, 100, 50_000)),
+            (Quoi::VentEtage(2, 0), parametre(2, 2, 100, 25_000)),
+            (Quoi::VentEtage(2, 1), parametre(2, 3, 100, 25_000)),
+        ],
+        pas: PAS_VENT,
+    },
 ];
-
-/// Un message à télécharger : champ, intervalle (heures depuis le run ; début =
-/// fin pour un instantané), début et longueur dans le fichier.
-#[derive(Clone, Debug)]
-struct Message {
-    url: String,
-    champ: Champ_,
-    de: u32,
-    a: u32,
-    debut: u64,
-    longueur: u64,
-}
-
-fn agent() -> Agent {
-    Agent::config_builder()
-        .user_agent(AGENT_HTTP)
-        .https_only(true)
-        .max_redirects(0)
-        .http_status_as_error(false)
-        .timeout_connect(Some(Duration::from_secs(30)))
-        .timeout_recv_response(Some(Duration::from_secs(60)))
-        .timeout_per_read(Some(Duration::from_secs(60)))
-        .build()
-        .into()
-}
 
 /// Heure ISO d'un run (`2026-11-30T06:00:00Z`).
 pub fn iso(ms: i64) -> String {
@@ -112,82 +168,32 @@ pub fn iso(ms: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", sec / 3600, sec % 3600 / 60, sec % 60)
 }
 
-fn url(run: i64, plage: &str) -> String {
+fn url(run: i64, paquet: &str, plage: &str) -> String {
     let r = iso(run);
-    format!("{BASE}/{r}/arpege/025/SP1/arpege__025__SP1__{plage}__{r}.grib2")
+    format!("{BASE}/{r}/arpege/025/{paquet}/arpege__025__{paquet}__{plage}__{r}.grib2")
 }
 
-/// Taille d'un fichier publié, ou `None` s'il n'existe pas (encore).
-fn taille(agent: &Agent, u: &str) -> Res<Option<u64>> {
-    let r = agent.head(u).call().ctx(u)?;
-    match r.status().as_u16() {
-        200 => Ok(r.headers().get("content-length").and_then(|v| v.to_str().ok()?.parse().ok())),
-        403 | 404 => Ok(None),
-        c => Err(Erreur(format!("{u} : statut HTTP {c}"))),
-    }
-}
-
-/// Octets `[debut, debut + n)` d'un fichier.
-fn plage(agent: &Agent, u: &str, debut: u64, n: u64) -> Res<Vec<u8>> {
-    let mut essai = 0;
-    loop {
-        essai += 1;
-        let r = agent.get(u).header("Range", format!("bytes={debut}-{}", debut + n - 1)).call();
-        let res: Res<Vec<u8>> = (|| {
-            let mut r = r.ctx(u)?;
-            if r.status().as_u16() != 206 {
-                return Err(Erreur(format!("{u} : statut HTTP {} pour une plage", r.status().as_u16())));
-            }
-            let mut b = Vec::with_capacity(n as usize);
-            r.body_mut().as_reader().take(n).read_to_end(&mut b).ctx(u)?;
-            if b.len() as u64 != n {
-                return Err(Erreur(format!("{u} : plage tronquée ({} octets sur {n})", b.len())));
-            }
-            Ok(b)
-        })();
-        match res {
-            Ok(b) => return Ok(b),
-            Err(e) if essai >= 4 => return Err(e),
-            Err(_) => std::thread::sleep(Duration::from_secs(2 << essai)),
-        }
-    }
-}
-
-/// Dernier run dont les deux fichiers sont publiés, parmi ceux des deux derniers jours.
+/// Dernier run dont tous les fichiers sont publiés, parmi ceux des deux derniers jours.
 fn dernier_run(agent: &Agent, maintenant: i64) -> Res<i64> {
-    let six = 6 * HEURE_MS;
-    let mut run = maintenant.div_euclid(six) * six;
-    for _ in 0..8 {
-        if taille(agent, &url(run, FICHIERS[1].0))?.is_some() && taille(agent, &url(run, FICHIERS[0].0))?.is_some() {
+    let dernier = maintenant.div_euclid(SIX_HEURES) * SIX_HEURES;
+    for k in 0..8 {
+        let run = dernier - k * SIX_HEURES;
+        let mut complet = true;
+        for (p, f) in PAQUETS.iter().flat_map(|p| FICHIERS.map(|f| (p, f))) {
+            complet = complet && paquets::taille(agent, &url(run, p.nom, f.0))?.is_some();
+        }
+        if complet {
             return Ok(run);
         }
-        run -= six;
     }
     Err("aucun run ARPEGE publié depuis deux jours".into())
 }
 
-/// Messages utiles d'un fichier : en-têtes lus un à un par plages.
-fn index(agent: &Agent, u: &str, total: u64) -> Res<Vec<Message>> {
-    let mut v = Vec::new();
-    let mut p = 0u64;
-    while p < total {
-        let n = (grib::ENTETE as u64).min(total - p);
-        let e = grib::entete(&plage(agent, u, p, n)?).ctx(format!("{u} à l'octet {p}"))?;
-        if e.longueur == 0 || p + e.longueur > total {
-            return Err(Erreur(format!("{u} : message de longueur {} à l'octet {p}", e.longueur)));
-        }
-        if let Some((c, _)) = PARAMETRES.iter().find(|(_, q)| *q == e.parametre) {
-            v.push(Message { url: u.to_owned(), champ: *c, de: e.debut, a: e.fin, debut: p, longueur: e.longueur });
-        }
-        p += e.longueur;
-    }
-    Ok(v)
-}
-
-/// Valeurs des grilles du jeu, prélevées dans un champ global (point le plus proche).
-fn prelever(c: &Champ) -> Res<Vec<f32>> {
-    let mut v = Vec::new();
-    for g in &GRILLES {
+/// Valeurs des points de `grilles`, l'une après l'autre, prélevées dans un champ (point le plus proche ; NaN où il n'a
+/// pas de valeur).
+fn prelever(c: &Champ, grilles: &[Grille]) -> Res<Vec<f32>> {
+    let mut v = Vec::with_capacity(grilles.iter().map(Grille::points).sum());
+    for g in grilles {
         for l in 0..usize::from(g.lignes) {
             for k in 0..usize::from(g.colonnes) {
                 let p = g.geo(l, k);
@@ -199,47 +205,80 @@ fn prelever(c: &Champ) -> Res<Vec<f32>> {
     Ok(v)
 }
 
-/// Champ reçu : paramètre, intervalle (heures), valeurs des grilles.
-type Recu = (Champ_, u32, u32, Vec<f32>);
+/// Champs reçus, rangés par ce qu'ils portent et leur échéance (heures).
+struct Champs {
+    par_echeance: BTreeMap<(Quoi, u32), Vec<f32>>,
+    /// Facteurs qui ramènent en % la nébulosité totale, celle des étages et celle des hauteurs : selon les paquets, une
+    /// fraction ou un pourcentage.
+    en_pourcent: [f32; 3],
+}
 
-/// Télécharge et décode les messages, `connexions` à la fois.
-fn recevoir(agent: &Agent, messages: &[Message], connexions: usize) -> Res<Vec<Recu>> {
-    let file = Mutex::new(messages.iter());
-    let sortie = Mutex::new(Vec::with_capacity(messages.len()));
-    let erreur: Mutex<Option<Erreur>> = Mutex::new(None);
-    std::thread::scope(|s| {
-        for _ in 0..connexions.max(1) {
-            s.spawn(|| {
-                loop {
-                    let Some(m) = file.lock().ok().and_then(|mut f| f.next()) else { return };
-                    if erreur.lock().map(|e| e.is_some()).unwrap_or(true) {
-                        return;
-                    }
-                    let r = plage(agent, &m.url, m.debut, m.longueur)
-                        .and_then(|b| grib::decoder(&b))
-                        .and_then(|c| prelever(&c))
-                        .map_err(|e| Erreur(format!("{:?} de {} à {} h : {e}", m.champ, m.de, m.a)));
-                    match r {
-                        Ok(v) => {
-                            if let Ok(mut s) = sortie.lock() {
-                                s.push((m.champ, m.de, m.a, v));
-                            }
-                        }
-                        Err(e) => {
-                            if let Ok(mut x) = erreur.lock() {
-                                x.get_or_insert(e);
-                            }
-                            return;
-                        }
-                    }
-                }
-            });
+impl Champs {
+    /// Range les champs, après avoir vérifié leur intervalle : les cumuls partent du run, les rafales portent sur
+    /// l'heure qui précède l'échéance, le reste est instantané.
+    fn new(recus: Vec<Recu<Quoi>>, points: usize) -> Res<Champs> {
+        let mut par_echeance = BTreeMap::new();
+        for Recu { quoi, de, a, valeurs } in recus {
+            let attendu = match quoi {
+                Quoi::Precipitations | Quoi::Neige => 0,
+                Quoi::Rafales => a.saturating_sub(1),
+                _ => a,
+            };
+            if de != attendu {
+                return Err(Erreur(format!("{quoi:?} de {de} à {a} h, attendu depuis {attendu} h")));
+            }
+            if valeurs.len() != points {
+                return Err(Erreur(format!("{quoi:?} à {a} h : {} points sur {points}", valeurs.len())));
+            }
+            par_echeance.insert((quoi, a), valeurs);
         }
-    });
-    if let Some(e) = erreur.into_inner().ok().flatten() {
-        return Err(e);
+        let facteur = |famille: fn(&Quoi) -> bool| {
+            let mut valeurs = par_echeance.iter().filter(|((q, _), _)| famille(q)).flat_map(|(_, v)| v);
+            if valeurs.all(|v| *v <= 1.0 + 1e-3) { 100.0 } else { 1.0 }
+        };
+        let en_pourcent = [
+            facteur(|q| matches!(q, Quoi::Nuages)),
+            facteur(|q| matches!(q, Quoi::Etage(_))),
+            facteur(|q| matches!(q, Quoi::AHauteur(_))),
+        ];
+        Ok(Champs { par_echeance, en_pourcent })
     }
-    sortie.into_inner().map_err(|_| Erreur("verrou empoisonné".into()))
+
+    /// Champ de `quoi` à l'échéance `e`, s'il a été reçu.
+    fn a(&self, quoi: Quoi, e: u32) -> Res<&[f32]> {
+        self.par_echeance.get(&(quoi, e)).map(Vec::as_slice).ctx(format!("{quoi:?} manque à l'échéance {e} h"))
+    }
+
+    /// Cumul de `quoi` pendant l'heure qui finit à `e`, un point après l'autre (mm/h).
+    fn par_heure(&self, quoi: Quoi, e: u32) -> Res<Vec<f32>> {
+        let fin = self.a(quoi, e)?;
+        if e == 1 {
+            return Ok(fin.iter().map(|b| b.max(0.0)).collect());
+        }
+        Ok(fin.iter().zip(self.a(quoi, e - 1)?).map(|(b, a)| (b - a).max(0.0)).collect())
+    }
+
+    /// Champ de `quoi`, gardé toutes les `pas` heures jusqu'à `derniere`, à l'échéance `e` : entre les deux qui
+    /// l'entourent.
+    fn entre(&self, quoi: Quoi, e: u32, pas: u32, derniere: u32) -> Res<Vec<f32>> {
+        let avant = e / pas * pas;
+        let apres = if avant + pas <= derniere { avant + pas } else { avant };
+        let f = (e - avant) as f32 / pas as f32;
+        Ok(self.a(quoi, avant)?.iter().zip(self.a(quoi, apres)?).map(|(a, b)| a + (b - a) * f).collect())
+    }
+}
+
+/// Plafond (m) d'après la nébulosité (%) à chacune des [`HAUTEURS`] : là où, en montant, elle passe la moitié du ciel ;
+/// l'infini si elle ne la passe pas.
+fn plafond(nebulosite: [f32; HAUTEURS.len()]) -> f32 {
+    const MOITIE: f32 = 50.0;
+    let Some(k) = nebulosite.iter().position(|&n| n >= MOITIE) else { return f32::INFINITY };
+    let ici = HAUTEURS[k] as f32;
+    if k == 0 {
+        return ici;
+    }
+    let (dessous, n) = (HAUTEURS[k - 1] as f32, nebulosite[k - 1]);
+    dessous + (ici - dessous) * (MOITIE - n) / (nebulosite[k] - n)
 }
 
 /// Construit la prévision de `echeances` échéances depuis les champs reçus.
@@ -248,90 +287,45 @@ fn recevoir(agent: &Agent, messages: &[Message], connexions: usize) -> Res<Vec<R
 /// Rafales : maximum sur l'heure qui précède l'échéance. Pluie et neige :
 /// cumuls depuis le début du run, différenciés d'une heure à l'autre (mm/h).
 /// L'échéance 0 reprend les rafales et les précipitations de la première heure.
-fn assembler(run: i64, echeances: usize, champs: &[Recu]) -> Res<Prevision> {
+fn assembler(run: i64, echeances: usize, recus: Vec<Recu<Quoi>>) -> Res<Prevision> {
     let mut p = Prevision::new(run, HEURE_MS as u32, echeances, GRILLES.to_vec()).ctx("grilles")?;
     let points: usize = GRILLES.iter().map(Grille::points).sum();
-    let mut mesures = vec![Mesure::default(); echeances * points];
-    // Cumuls depuis le run (pluie, neige) par heure de fin ; cumul nul à l'heure 0.
-    let mut cumuls = vec![[None::<&Vec<f32>>; 2]; echeances];
-    let zero = vec![0.0f32; points];
-    cumuls[0] = [Some(&zero), Some(&zero)];
-    let mut vus = vec![[false; 8]; echeances];
-    for (c, de, a, v) in champs {
-        let e = *a as usize;
-        if e >= echeances || v.len() != points {
-            continue;
-        }
-        match c {
-            Champ_::Precipitations | Champ_::Neige => {
-                if *de != 0 {
-                    return Err(Erreur(format!("{c:?} : cumul de {de} à {a} h, attendu depuis le run")));
-                }
-                cumuls[e][usize::from(*c == Champ_::Neige)] = Some(v);
-                continue;
-            }
-            Champ_::Rafales if *de + 1 != *a => {
-                return Err(Erreur(format!("rafales de {de} à {a} h, attendues sur une heure")));
-            }
-            _ => {}
-        }
-        vus[e][*c as usize] = true;
-        for (k, x) in v.iter().enumerate() {
-            let m = &mut mesures[e * points + k];
-            match c {
-                Champ_::VentU => m.vent[0] = *x,
-                Champ_::VentV => m.vent[1] = *x,
-                Champ_::Rafales => m.rafales = *x,
-                Champ_::Temperature => m.temperature = *x - 273.15,
-                Champ_::Humidite => m.humidite = *x,
-                Champ_::Nuages => m.nuages = *x,
-                Champ_::Precipitations | Champ_::Neige => {}
-            }
-        }
-    }
-    for e in 0..echeances {
-        let mut manque: Vec<Champ_> =
-            [Champ_::VentU, Champ_::VentV, Champ_::Temperature, Champ_::Humidite, Champ_::Nuages]
-                .into_iter()
-                .filter(|c| !vus[e][*c as usize])
-                .collect();
-        if e > 0 && !vus[e][Champ_::Rafales as usize] {
-            manque.push(Champ_::Rafales);
-        }
-        if cumuls[e][0].is_none() {
-            manque.push(Champ_::Precipitations);
-        }
-        if cumuls[e][1].is_none() {
-            manque.push(Champ_::Neige);
-        }
-        if !manque.is_empty() {
-            return Err(Erreur(format!("{manque:?} manquent à l'échéance {e} h")));
-        }
-    }
-    // Nébulosité en fraction (0 à 1) ou en %, selon les paquets : ramenée en %.
-    let nuages_en_fraction = mesures.iter().all(|m| m.nuages <= 1.0 + 1e-3);
-    for e in 0..echeances {
+    let champs = Champs::new(recus, points)?;
+    let [total, etages, hauteurs] = champs.en_pourcent;
+    let derniere = echeances as u32 - 1;
+    for e in 0..=derniere {
         // Heure dont on prend rafales et précipitations : la précédente, la première pour l'échéance 0.
-        let h = e.max(1).min(echeances - 1);
+        let h = e.max(1);
+        let vent = [champs.a(Quoi::Vent(0), e)?, champs.a(Quoi::Vent(1), e)?];
+        let [temperature, humidite, nuages, rafales] =
+            [(Quoi::Temperature, e), (Quoi::Humidite, e), (Quoi::Nuages, e), (Quoi::Rafales, h)]
+                .map(|(q, e)| champs.a(q, e));
+        let (temperature, humidite, nuages, rafales) = (temperature?, humidite?, nuages?, rafales?);
+        let (precipitations, neige) = (champs.par_heure(Quoi::Precipitations, h)?, champs.par_heure(Quoi::Neige, h)?);
+        let bas_moyens_hauts = (0..ETAGES as u8).map(|k| champs.a(Quoi::Etage(k), e)).collect::<Res<Vec<_>>>()?;
+        let profil = (0..HAUTEURS.len() as u8).map(|k| champs.a(Quoi::AHauteur(k), e)).collect::<Res<Vec<_>>>()?;
+        let vents = (0..ETAGES as u8 * 2)
+            .map(|k| champs.entre(Quoi::VentEtage(k / 2, k % 2), e, PAS_VENT, derniere))
+            .collect::<Res<Vec<_>>>()?;
         for k in 0..points {
-            let mut m = mesures[e * points + k];
-            if h != e {
-                m.rafales = mesures[h * points + k].rafales;
-            }
-            let par_heure = |i: usize| match (cumuls[h][i], cumuls[h - 1][i]) {
-                (Some(b), Some(a)) => (b[k] - a[k]).max(0.0),
-                _ => 0.0,
+            let v = [vent[0][k], vent[1][k]];
+            let m = Mesure {
+                vent: v,
+                // Au moins le vent moyen.
+                rafales: rafales[k].max(v[0].hypot(v[1])),
+                temperature: temperature[k] - 273.15,
+                humidite: humidite[k],
+                nuages: nuages[k] * total,
+                // Pluie = précipitations moins la neige.
+                pluie: (precipitations[k] - neige[k]).max(0.0),
+                neige: neige[k],
+                etages: std::array::from_fn(|i| bas_moyens_hauts[i][k] * etages),
+                plafond: plafond(std::array::from_fn(|i| profil[i][k] * hauteurs)),
+                vents: std::array::from_fn(|i| [vents[2 * i][k], vents[2 * i + 1][k]]),
+                vagues: 0.0,
             };
-            let (total, neige) = if h == 0 { (0.0, 0.0) } else { (par_heure(0), par_heure(1)) };
-            if nuages_en_fraction {
-                m.nuages *= 100.0;
-            }
-            // Pluie = précipitations moins la neige ; rafales au moins le vent moyen.
-            m.pluie = (total - neige).max(0.0);
-            m.neige = neige;
-            m.rafales = m.rafales.max(m.vent[0].hypot(m.vent[1]));
             let (g, i) = grille_de(k);
-            let indice = p.indice(e, g, i);
+            let indice = p.indice(e as usize, g, i);
             p.valeurs[indice] = m.quantifier();
         }
     }
@@ -359,7 +353,7 @@ fn run_existant(chemin: &Path) -> Option<i64> {
 /// `heures` : dernière échéance gardée (48 au plus ; moins pour un essai).
 pub fn executer(sortie: &Path, connexions: usize, heures: u32) -> Res<(i64, bool)> {
     let heures = heures.clamp(1, ECHEANCES as u32 - 1);
-    let agent = agent();
+    let agent = paquets::agent();
     let maintenant = SystemTime::now().duration_since(UNIX_EPOCH).ctx("horloge")?.as_millis() as i64;
     let run = dernier_run(&agent, maintenant)?;
     let chemin = sortie.join("meteo.bin");
@@ -367,17 +361,21 @@ pub fn executer(sortie: &Path, connexions: usize, heures: u32) -> Res<(i64, bool
         return Ok((run, false));
     }
     let mut messages = Vec::new();
-    for (plage_, premiere, derniere) in FICHIERS {
-        let u = url(run, plage_);
-        let total = taille(&agent, &u)?.ctx(format!("{u} disparu"))?;
-        let m = index(&agent, &u, total)?;
-        messages.extend(m.into_iter().filter(|m| (premiere..=derniere).contains(&m.a) && m.a <= heures));
-        if derniere >= heures {
-            break;
+    for (p, (plage, premiere, derniere)) in PAQUETS.iter().flat_map(|p| FICHIERS.map(|f| (p, f))) {
+        if premiere <= heures {
+            let bornes = [premiere, derniere.min(heures)];
+            let mut m = paquets::index(&agent, &url(run, p.nom, plage), connexions, p.champs, bornes)?;
+            m.retain(|m| m.a.is_multiple_of(p.pas));
+            println!("{} {plage} : {} messages", p.nom, m.len());
+            messages.append(&mut m);
         }
     }
-    let champs = recevoir(&agent, &messages, connexions)?;
-    let p = assembler(run, heures as usize + 1, &champs)?;
+    let champs = paquets::recevoir(&agent, &messages, connexions, |_, c| prelever(c, &GRILLES))?;
+    let mut p = assembler(run, heures as usize + 1, champs)?;
+    p.mers = mer::mers(&agent, run, heures, connexions)?;
+    if p.mers.is_empty() {
+        eprintln!("aucun run de vagues publié : mer calme");
+    }
     // Résumé dans le journal : quelques villes à l'heure du run et une heure après.
     for (nom, lat, lon) in [
         ("Brest", 48.39, -4.49),
@@ -390,7 +388,7 @@ pub fn executer(sortie: &Path, connexions: usize, heures: u32) -> Res<(i64, bool
             if let Some(m) = p.au_point(beta1_common::geodesie::Geo { lat, lon }, run + h * HEURE_MS) {
                 let [u, v] = m.vent_ms();
                 println!(
-                    "{nom} +{h} h : {} °C, {} %, nuages {} %, vent {:.1} m/s vers {:.0}°, rafales {:.1}, pluie {:.1} mm/h, neige {:.1}, visibilité {:.0} m",
+                    "{nom} +{h} h : {} °C, {} %, nuages {} %, vent {:.1} m/s vers {:.0}°, rafales {:.1}, pluie {:.1} mm/h, neige {:.1}, visibilité {:.0} m, étages {:?} %, plafond {:?} m, vagues {:.1} m",
                     m.temperature,
                     m.humidite,
                     m.nuages,
@@ -399,7 +397,10 @@ pub fn executer(sortie: &Path, connexions: usize, heures: u32) -> Res<(i64, bool
                     m.rafales_ms(),
                     m.pluie_mmh(),
                     m.neige_mmh(),
-                    m.visibilite()
+                    m.visibilite(),
+                    m.etages,
+                    m.plafond_m(),
+                    m.vagues_m()
                 );
             }
         }
@@ -427,7 +428,7 @@ mod tests {
     #[test]
     fn url_des_fichiers() {
         assert_eq!(
-            url(1_796_018_400_000, "000H024H"),
+            url(1_796_018_400_000, "SP1", "000H024H"),
             "https://meteofrance-pnt.s3.rbx.io.cloud.ovh.net/pnt/2026-11-30T06:00:00Z/arpege/025/SP1/arpege__025__SP1__000H024H__2026-11-30T06:00:00Z.grib2"
         );
     }
@@ -446,5 +447,78 @@ mod tests {
         }
         assert_eq!(grille_de(0), (0, 0));
         assert_eq!(grille_de(GRILLES[0].points()), (1, 0));
+    }
+
+    #[test]
+    fn plafond_du_ciel() {
+        let ciel = |f: fn(f32) -> f32| plafond(HAUTEURS.map(|h| f(h as f32)));
+        assert_eq!(ciel(|_| 0.0), f32::INFINITY);
+        assert_eq!(ciel(|_| 49.0), f32::INFINITY, "quelques nuages");
+        assert_eq!(ciel(|_| 100.0), 50.0, "brouillard");
+        assert_eq!(ciel(|h| if h >= 1000.0 { 100.0 } else { 0.0 }), 812.5, "à mi-chemin de 625 et 1 000 m");
+        // La couche la plus basse qui bouche le ciel, pas la première venue.
+        assert_eq!(
+            ciel(|h| if h == 100.0 {
+                30.0
+            } else if h >= 2000.0 {
+                80.0
+            } else {
+                0.0
+            }),
+            1812.5
+        );
+    }
+
+    /// Tous les champs d'une prévision de `heures` h : chaque point y vaut `valeur(quoi, échéance)`.
+    fn recus(heures: u32, valeur: impl Fn(Quoi, u32) -> f32) -> Vec<Recu<Quoi>> {
+        let points = GRILLES.iter().map(Grille::points).sum();
+        let mut v = Vec::new();
+        for (quoi, pas) in PAQUETS.iter().flat_map(|p| p.champs.iter().map(|(q, _)| (*q, p.pas))) {
+            let cumul = matches!(quoi, Quoi::Precipitations | Quoi::Neige | Quoi::Rafales);
+            for a in (u32::from(cumul)..=heures).filter(|a| a.is_multiple_of(pas)) {
+                let de = match quoi {
+                    Quoi::Precipitations | Quoi::Neige => 0,
+                    Quoi::Rafales => a - 1,
+                    _ => a,
+                };
+                v.push(Recu { quoi, de, a, valeurs: vec![valeur(quoi, a); points] });
+            }
+        }
+        v
+    }
+
+    #[test]
+    fn des_champs_a_la_prevision() {
+        let valeur = |q: Quoi, e: u32| match q {
+            Quoi::Vent(k) => [3.0, -4.0][usize::from(k)],
+            Quoi::Rafales => e as f32,
+            Quoi::Temperature => 273.15 + e as f32,
+            Quoi::Humidite => 80.0,
+            // La nébulosité totale en fraction, celle des étages en pourcentage, celle des hauteurs en fraction.
+            Quoi::Nuages => 0.75,
+            Quoi::Etage(k) => f32::from(k) * 30.0,
+            Quoi::AHauteur(k) => f32::from(u8::from(k >= 4)),
+            Quoi::Precipitations => 2.0 * e as f32,
+            Quoi::Neige => 0.5 * e as f32,
+            Quoi::VentEtage(k, i) => f32::from(k) * 10.0 + f32::from(i) + 4.0 * e as f32,
+        };
+        let p = assembler(0, 6, recus(5, valeur)).unwrap();
+        let g = GRILLES[0].geo(3, 4);
+        let m = |h: i64| p.au_point(g, h * HEURE_MS).unwrap();
+        // Rafales : au moins le vent moyen, et la première heure pour l'échéance 0.
+        assert_eq!([m(0).rafales_ms(), m(5).rafales_ms()], [5.0, 5.0]);
+        assert_eq!((m(0).pluie_mmh(), m(0).neige_mmh(), m(5).pluie_mmh()), (1.5, 0.5, 1.5));
+        assert_eq!((m(4).temperature, m(4).humidite, m(4).nuages, m(4).etages), (4, 80, 75, [0, 30, 60]));
+        // 500 m, à mi-chemin de 375 et 625 m.
+        assert_eq!(m(2).plafond_m(), Some(500.0));
+        // Le vent en altitude, entre deux échéances de trois heures ; après la dernière, elle tient.
+        assert_eq!([m(0).vents[1], m(2).vents[1], m(5).vents[1]], [[10, 11], [18, 19], [22, 23]]);
+        // Un champ qui manque, un intervalle inattendu : refusés, et dits.
+        let mut sans = recus(5, valeur);
+        sans.retain(|r| (r.quoi, r.a) != (Quoi::Etage(1), 3));
+        assert_eq!(assembler(0, 6, sans).unwrap_err().to_string(), "Etage(1) manque à l'échéance 3 h");
+        let mut faux = recus(5, valeur);
+        faux[0].de = 3;
+        assert!(assembler(0, 6, faux).is_err());
     }
 }
