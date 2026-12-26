@@ -9,6 +9,7 @@
 //!   derives/gpkg/z<zone>/D029.gpkg
 //!   derives/relief/z<zone>_1m_D029.rel, z<zone>_5m_D029.rel
 //!   derives/insee/carreaux_1km_<mart|reun>.csv
+//!   derives/…/<fichier>.source   de quelles sources il est tiré (voir `derives`)
 //!   FES2022B_OCEAN_TIDE_EXTRAPOLATED/<onde>_fes2022.nc.xz   fournis à la main (marées)
 //! tiles/                         PVC « tiles »
 //!   <publication>.partiel/       en cours : national/, departements/, journaux/
@@ -52,6 +53,8 @@ pub struct Edition {
     pub nom: String,
     /// Fichiers, triés ; le premier est celui à ouvrir (`.7z` ou `.7z.001`).
     pub fichiers: Vec<PathBuf>,
+    /// Les sources dont il est tiré, une par ligne ([`Source::identite`]).
+    pub sources: String,
     /// Résultat dans `derives/`.
     pub sortie: PathBuf,
 }
@@ -63,9 +66,10 @@ pub struct Plan {
     pub departements: BTreeMap<String, (u8, PathBuf)>,
     pub extractions: Vec<Edition>,
     pub reliefs: Vec<Edition>,
-    /// Carreaux de 200 m (Parquet) et zip des carreaux de 1 km.
+    /// Carreaux de 200 m (Parquet).
     pub insee200: Option<PathBuf>,
-    pub insee1k_zip: Option<PathBuf>,
+    /// Zip des carreaux de 1 km, et ses sources ([`Source::identite`]).
+    pub insee1k: Option<(PathBuf, String)>,
     /// Terres du monde (Natural Earth, shapefile).
     pub terres: Option<PathBuf>,
     /// Fichiers des constantes de marée (FES2022), ceux du manifeste seulement.
@@ -84,9 +88,12 @@ pub fn planifier(sources: &[Source], racine: &Path) -> Result<Plan, String> {
         let s0 = fs[0];
         let mut fichiers: Vec<PathBuf> = fs.iter().map(|s| s.chemin(racine)).collect();
         fichiers.sort();
+        let mut sources: Vec<String> = fs.iter().map(|s| s.identite()).collect();
+        sources.sort();
+        let sources = sources.concat();
         match s0.ressource.as_str() {
             "INSEE" if ed.contains("200M") => plan.insee200 = fichiers.first().cloned(),
-            "INSEE" if ed.contains("1KM") => plan.insee1k_zip = fichiers.first().cloned(),
+            "INSEE" if ed.contains("1KM") => plan.insee1k = fichiers.first().cloned().map(|f| (f, sources)),
             "FES" => plan.fes.extend(fichiers),
             "NATURALEARTH" => {
                 plan.terres = fichiers.iter().find(|f| f.extension().is_some_and(|e| e == "shp")).cloned()
@@ -97,7 +104,14 @@ pub fn planifier(sources: &[Source], racine: &Path) -> Result<Plan, String> {
                 if plan.departements.insert(s0.zone.clone(), (z, sortie.clone())).is_some() {
                     return Err(format!("{} : deux éditions de la BD TOPO", s0.zone));
                 }
-                plan.extractions.push(Edition { dept: s0.zone.clone(), zone: z, nom: ed.into(), fichiers, sortie });
+                plan.extractions.push(Edition {
+                    dept: s0.zone.clone(),
+                    zone: z,
+                    nom: ed.into(),
+                    fichiers,
+                    sources,
+                    sortie,
+                });
             }
             "RGEALTI" => {
                 let z = zone(ed).ok_or_else(|| format!("{ed} : zone de projection inconnue"))?;
@@ -105,7 +119,14 @@ pub fn planifier(sources: &[Source], racine: &Path) -> Result<Plan, String> {
                 let sortie = derives.join(format!("relief/z{z}_{pas}_{}{}.rel", s0.zone, quart(ed)));
                 // Volumes multiples : on ouvre le premier (.7z.001).
                 fichiers.retain(|f| f.extension().is_some_and(|e| e == "7z" || e == "001"));
-                plan.reliefs.push(Edition { dept: s0.zone.clone(), zone: z, nom: ed.into(), fichiers, sortie });
+                plan.reliefs.push(Edition {
+                    dept: s0.zone.clone(),
+                    zone: z,
+                    nom: ed.into(),
+                    fichiers,
+                    sources,
+                    sortie,
+                });
             }
             r => return Err(format!("{ed} : ressource {r} inattendue")),
         }
@@ -159,6 +180,7 @@ mod tests {
         let r1 = &p.reliefs[0];
         assert_eq!(r1.sortie, PathBuf::from("/s/derives/relief/z0_1m_D029.rel"));
         assert_eq!(r1.fichiers.len(), 1, "seul le premier volume s'ouvre");
+        assert_eq!(r1.sources.lines().count(), 2, "mais il est tiré des deux : {}", r1.sources);
         assert!(p.reliefs.iter().any(|r| r.sortie.ends_with("z2_1m_D973NE.rel")));
         assert_eq!(p.insee200, Some(PathBuf::from("/s/FILOSOFI_2021_CARREAUX_200M/c.parquet")));
     }

@@ -56,10 +56,6 @@ pub const ENSEMBLE: [&str; 3] = ["graphe.bin", "journaux/controle.log", "journau
 const BREST: &str = include_str!("../essais/brest.empreinte");
 const BREST_GRAPHE: &str = include_str!("../essais/brest-graphe.empreinte");
 
-fn identite(s: &Source) -> String {
-    format!("{} {} {} {} {}\n", s.ressource, s.edition, s.url, s.octets, s.md5)
-}
-
 /// Clé d'un département : `sources` (choisies pour la publication), dossier des
 /// paquets de relief et référence nationale de sa zone.
 pub fn cle(dept: &str, zone: u8, sources: &[Source], relief: &Path, national: &Path) -> Res<String> {
@@ -91,7 +87,7 @@ pub fn cle(dept: &str, zone: u8, sources: &[Source], relief: &Path, national: &P
             "NATURALEARTH" | "FES" => false,
             _ => true,
         })
-        .map(identite)
+        .map(Source::identite)
         .collect();
     ids.sort();
     ids.iter().for_each(|i| {

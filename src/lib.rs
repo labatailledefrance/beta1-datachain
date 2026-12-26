@@ -28,6 +28,7 @@ pub mod chaine;
 pub mod communes;
 pub mod controle;
 pub mod depot;
+pub mod derives;
 pub mod emprise;
 pub mod fonds;
 pub mod fragments;

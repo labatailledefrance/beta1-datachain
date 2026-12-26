@@ -54,6 +54,11 @@ impl Source {
         self.url.starts_with("sftp://")
     }
 
+    /// Ce qui la distingue de toute autre édition ou version, en une ligne.
+    pub fn identite(&self) -> String {
+        format!("{} {} {} {} {}\n", self.ressource, self.edition, self.url, self.octets, self.md5)
+    }
+
     /// Chemin local : `<racine>/<edition>/<nom>`.
     pub fn chemin(&self, racine: &Path) -> PathBuf {
         racine.join(&self.edition).join(self.nom())
