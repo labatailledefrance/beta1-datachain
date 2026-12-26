@@ -21,6 +21,16 @@ fn dept_fichier(p: &Path) -> String {
     n.strip_prefix('0').map(String::from).unwrap_or(n)
 }
 
+/// Zone d'un fichier de référence nationale `z<zone>.bin` (ou `…-z<zone>.bin`).
+pub fn zone(p: &Path) -> Res<u8> {
+    let n = p.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    n.rsplit('-')
+        .next()
+        .and_then(|z| z.strip_prefix('z'))
+        .and_then(|z| z.parse().ok())
+        .ctx(format!("{} : zone illisible", p.display()))
+}
+
 pub fn construire(sources: &[PathBuf], sortie: &Path) -> Res<()> {
     let lus: Vec<_> = sources
         .par_iter()

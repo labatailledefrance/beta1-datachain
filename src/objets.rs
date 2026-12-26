@@ -185,6 +185,9 @@ pub fn surface_centroide(ps: &[Polygone]) -> (f64, f64, f64) {
     (at.abs(), cx / at, cy / at)
 }
 
+/// Départements des villes à arrondissements : Marseille, Lyon et Paris.
+pub const ARRONDISSEMENTS: [&str; 3] = ["D013", "D069", "D075"];
+
 /// Communes ; à Paris, Lyon et Marseille, les arrondissements.
 pub fn lire_communes(chemin: &Path) -> Res<Vec<Commune>> {
     let cm_o =
@@ -669,6 +672,13 @@ fn eaux(sh_o: Vec<Objet>, th_o: Vec<Objet>) -> (Vec<Surface>, Vec<LigneLarge>) {
     (eaux_surf, eaux_lin)
 }
 
+/// La zone « Mairie » de ce détail est celle d'une commune du jeu : la principale (sans détail, ou l'hôtel de ville), ou
+/// celle d'un arrondissement de Paris, Lyon ou Marseille, qui compte comme une commune ([`ARRONDISSEMENTS`]). Les
+/// mairies annexes et celles des communes déléguées n'en sont pas.
+fn mairie_principale(detail: &str) -> bool {
+    matches!(detail, "" | "Hôtel de ville" | "Mairie d'arrondissement")
+}
+
 /// Lieux : zones d'activité, équipements de transport, aérodromes, pistes (`[zo, eq, ae, pi]`),
 /// puis barrages et écluses parmi les constructions ; triés par (type, identifiant).
 fn lieux([zo, eq, ae, pi]: [Vec<Objet>; 4], constructions: &[Construction]) -> Vec<Lieu> {
@@ -676,7 +686,7 @@ fn lieux([zo, eq, ae, pi]: [Vec<Objet>; 4], constructions: &[Construction]) -> V
     for Objet { geom, att, .. } in zo {
         let (nat, det, top) = (att[1].s(), att[2].s(), att[3].s());
         let ty = match nat {
-            "Mairie" if det.is_empty() || det == "Hôtel de ville" => Some(0),
+            "Mairie" if mairie_principale(det) => Some(0),
             "Centrale électrique" if det == "Parc éolien" => Some(10),
             "Centrale électrique" => Some(1),
             "Usine" if top.contains("Retraitement") => Some(2),
@@ -757,4 +767,19 @@ fn lieux([zo, eq, ae, pi]: [Vec<Objet>; 4], constructions: &[Construction]) -> V
     }
     lieux.sort_by_key(|l| (l.type_, l.id));
     lieux
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mairie_principale;
+
+    #[test]
+    fn mairies_retenues() {
+        for detail in ["", "Hôtel de ville", "Mairie d'arrondissement"] {
+            assert!(mairie_principale(detail), "{detail}");
+        }
+        for detail in ["Mairie annexe", "Mairie déléguée"] {
+            assert!(!mairie_principale(detail), "{detail}");
+        }
+    }
 }

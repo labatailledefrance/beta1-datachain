@@ -6,7 +6,8 @@
 //!   un bord commun a les mêmes sommets des deux côtés) ;
 //! - **mairie** : centre de la zone « Mairie » des tiles, rattachée à la
 //!   commune de sa case (arrondissements de Paris, Lyon et Marseille compris) ;
-//!   la plus grande si plusieurs ;
+//!   la plus grande si plusieurs ; sans elle, le plus grand bâtiment
+//!   ([`mairies`](crate::mairies)) ;
 //! - **région électrique** : la centrale du jeu (CNPE, barrage, recalés par
 //!   [`lieux`](crate::lieux)) la plus proche de la mairie, sinon du centre de la
 //!   commune, dans la même zone de projection ; aucune outre-mer (électricité
@@ -26,16 +27,6 @@ use crate::erreur::{Contexte, Res};
 use crate::gpkg::Polygone;
 use crate::lieux::{self, LieuTile};
 use crate::national;
-
-/// Zone d'un fichier de référence nationale `z<zone>.bin` (ou `…-z<zone>.bin`).
-fn zone_fichier(p: &Path) -> Res<u8> {
-    let n = p.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    n.rsplit('-')
-        .next()
-        .and_then(|z| z.strip_prefix('z'))
-        .and_then(|z| z.parse().ok())
-        .ctx(format!("{} : zone illisible", p.display()))
-}
 
 /// Position d'un point (m) de la projection de la zone.
 fn pos_zone(zone: u8, x: f64, y: f64) -> Option<Pos> {
@@ -95,8 +86,6 @@ fn plus_proche(p: Pos, cibles: &[Pos]) -> Option<u32> {
         .map(|(k, _)| k as u32)
 }
 
-/// Calcule les communes depuis les références nationales (`z<zone>.bin`), les
-/// lieux et les lieux des tiles.
 /// Le nom, coupé à [`MAX_NOM`] octets sur une limite de caractère (aucun nom de commune
 /// n'en approche).
 fn borne(nom: &str) -> String {
@@ -107,6 +96,8 @@ fn borne(nom: &str) -> String {
     nom[..n].to_owned()
 }
 
+/// Calcule les communes depuis les références nationales (`z<zone>.bin`), les
+/// lieux et les lieux des tiles.
 pub fn calculer(nationaux: &[PathBuf], lieux: &[Lieu], tiles: &[LieuTile]) -> Res<Communes> {
     let cat = |n: &str| CATEGORIES.iter().position(|c| *c == n).map(|k| k as u8);
     let centrales: Vec<Centrale> = lieux
@@ -138,7 +129,7 @@ pub fn calculer(nationaux: &[PathBuf], lieux: &[Lieu], tiles: &[LieuTile]) -> Re
     let pos_c: Vec<Pos> = centrales.iter().map(|c| c.pos).collect();
     let pos_u: Vec<Pos> = usines.iter().map(|u| u.pos).collect();
     for f in nationaux {
-        let zone = zone_fichier(f)?;
+        let zone = national::zone(f)?;
         let n = national::lire(f)?;
         let codes_n: Vec<u32> = n.communes.iter().map(|c| codes::commune_code(&c.code)).collect();
         let polys: Vec<&[Polygone]> = n.communes.iter().map(|c| c.polys.as_slice()).collect();
@@ -173,7 +164,7 @@ pub fn calculer(nationaux: &[PathBuf], lieux: &[Lieu], tiles: &[LieuTile]) -> Re
 /// Écrit `communes.bin` ; rend l'empreinte (16 caractères hexadécimaux).
 pub fn executer(nationaux: &[PathBuf], dossiers: &[PathBuf], sortie: &Path) -> Res<String> {
     let t0 = std::time::Instant::now();
-    let l = lieux::calculer(dossiers)?;
+    let l = lieux::calculer(nationaux, dossiers)?;
     let c = calculer(nationaux, l.lieux.lieux(), &l.tiles)?;
     let b = c.encode(|x| crate::zst(x, 19).unwrap_or_default());
     if Communes::decode(&b).ok().as_ref() != Some(&c) {

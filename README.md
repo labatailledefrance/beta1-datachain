@@ -82,7 +82,8 @@ La publication complète, celle que lance le chart `game` : téléchargement des
 | `controle DOSSIER…` | relit les tiles avec les décodeurs du jeu : doublons, raccords entre départements |
 | `graphe --sortie FICHIER DOSSIER…`, `cch --graphe FICHIER --sortie FICHIER` | graphe routier national ; sa structure de recherche de chemin (CCH), lue telle quelle par le serveur |
 | `rails --sortie FICHIER DOSSIER…` | réseau ferré national, pour les trains : aiguillages, croisements et bouts de ligne, sans les voies de service sans issue |
-| `index`, `carte`, `paquets`, `lieux --sortie … DOSSIER…` | index national des tiles, carte de fond (pyramide de niveaux de zoom), liste des paquets de chaque département, lieux d'intérêt (tiles et `sources/lieux.csv`) |
+| `index`, `carte`, `paquets --sortie … DOSSIER…` | index national des tiles, carte de fond (pyramide de niveaux de zoom), liste des paquets de chaque département |
+| `lieux --sortie FICHIER --national FICHIER DOSSIER…` | lieux d'intérêt (tiles et `sources/lieux.csv`) ; une commune sans mairie dans la BD TOPO y a son plus grand bâtiment |
 | `communes --sortie FICHIER --national FICHIER DOSSIER…` | communes du jeu : nom, voisines, mairie, centrale ou barrage, usine d'eau potable ; `--national` répétable, une référence par zone |
 | `fragments --sortie FICHIER DOSSIER…` | communes de chaque tile et leurs habitants (serveur : zombies par commune) |
 | `monde --source SHP --sortie FICHIER` | terres de Natural Earth → masque des terres du globe |

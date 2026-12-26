@@ -78,7 +78,8 @@ case $ETAPE in
     mkdir -p "$D/depts" && ln -sfn ../sortie "$D/depts/D029"
     comparer paquets brest-paquets "$BIN/chaine" paquets --sortie "$D/paquets.bin" "$D/depts/D029"
     comparer monde monde "$BIN/chaine" monde --source "$D/entrees/ne_10m_land.shp" --sortie "$D/monde.bin"
-    comparer lieux brest-lieux "$BIN/chaine" lieux --sortie "$D/lieux.bin" "$D/sortie"
+    comparer lieux brest-lieux "$BIN/chaine" lieux --sortie "$D/lieux.bin" \
+      --national "$D/entrees/national-z0.bin" "$D/sortie"
     comparer communes brest-communes "$BIN/chaine" communes --sortie "$D/communes.bin" \
       --national "$D/entrees/national-z0.bin" "$D/sortie"
     comparer fragments brest-fragments "$BIN/chaine" fragments --sortie "$D/fragments.bin" "$D/sortie"

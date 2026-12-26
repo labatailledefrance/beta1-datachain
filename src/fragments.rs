@@ -6,16 +6,15 @@
 //! Lus dans les paquets déjà écrits, comme les lieux : les départements ne sont pas
 //! recalculés. Chaque tile n'appartient qu'à un département (celui de son centre).
 
-use std::fs::File;
-use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
 use beta1_common::fragments::{Fragment, Fragments};
 use beta1_common::geo::TileId;
-use beta1_common::tile::{self, PACK_SIDE, SectionId, pack_index_len, sections};
+use beta1_common::tile::{SectionId, sections};
 use rayon::prelude::*;
 
 use crate::erreur::{Contexte, Res};
+use crate::tuile;
 
 /// Une tile et ses fragments.
 type TileFragments = (TileId, Vec<Fragment>);
@@ -32,27 +31,22 @@ fn departement(dossier: &Path) -> Res<Vec<TileFragments>> {
     fichiers.sort();
     let mut out = Vec::new();
     for f in fichiers {
-        let fic = File::open(&f).ctx(f.display())?;
-        let taille = fic.metadata().ctx(f.display())?.len();
-        let mut b = vec![0; (pack_index_len((PACK_SIDE * PACK_SIDE) as usize) as u64).min(taille) as usize];
-        fic.read_exact_at(&mut b, 0).ctx(f.display())?;
-        let index = tile::decode_pack_index(&b).map_err(|_| format!("{} : index invalide", f.display()))?;
-        for e in index.iter() {
-            let mut t = vec![0; e.len as usize];
-            fic.read_exact_at(&mut t, e.offset).ctx(f.display())?;
-            let h = tile::decode_header(&t).map_err(|_| format!("{} : en-tête invalide", f.display()))?;
-            let Some(id) = h.tile() else { continue };
-            let tuile = tile::decode(&t, false).map_err(|_| format!("{} : tile invalide", f.display()))?;
-            let Some(s) = tuile.section(SectionId::Communes).map_err(|_| "section communes illisible")? else {
-                continue;
-            };
-            let c = sections::communes(&s).map_err(|_| "section communes invalide")?;
-            let fragments: Vec<Fragment> =
-                c.fragments.iter().map(|x| Fragment { code: x.code, habitants: x.inhabitants }).collect();
-            if !fragments.is_empty() {
-                out.push((id, fragments));
-            }
-        }
+        tuile::lire_paquet(
+            &f,
+            |_, _| true,
+            |id, t| {
+                let Some(s) = t.section(SectionId::Communes).map_err(|_| "section communes illisible")? else {
+                    return Ok(());
+                };
+                let c = sections::communes(&s).map_err(|_| "section communes invalide")?;
+                let fragments: Vec<Fragment> =
+                    c.fragments.iter().map(|x| Fragment { code: x.code, habitants: x.inhabitants }).collect();
+                if !fragments.is_empty() {
+                    out.push((id, fragments));
+                }
+                Ok(())
+            },
+        )?;
     }
     Ok(out)
 }

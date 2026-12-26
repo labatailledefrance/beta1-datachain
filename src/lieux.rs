@@ -3,7 +3,8 @@
 //!
 //! - lieux **tirés des données** : les lieux des tiles (section `lieux`) des
 //!   catégories tirées des données (mairies, ports, gares, aérodromes,
-//!   hôpitaux, usines d'eau potable, dépôts d'hydrocarbures) ;
+//!   hôpitaux, usines d'eau potable, dépôts d'hydrocarbures) ; une commune sans
+//!   mairie y gagne son plus grand bâtiment ([`mairies`](crate::mairies)) ;
 //! - **liste écrite à la main** (`sources/lieux.csv`) : FOB, CTM, CNPE,
 //!   barrages, raffineries, bases et dépôts militaires, usines d'armement,
 //!   poches de survivants. Un point d'une catégorie qui a son type dans les
@@ -15,17 +16,16 @@
 //! relues, une lecture par tile.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::File;
-use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
 use beta1_common::geo::{Pos, TileId};
 use beta1_common::geodesie::{self, Geo};
 use beta1_common::lieux::{CATEGORIES, Lieu, Lieux, MAX_NOM};
 use beta1_common::tile::sections::{self, Geometry};
-use beta1_common::tile::{self, PACK_SIDE, SectionId, codes, pack_index_len};
+use beta1_common::tile::{SectionId, codes};
 
 use crate::erreur::{Contexte, Res};
+use crate::{mairies, tuile};
 
 /// Liste écrite à la main, compilée dans le binaire.
 pub const MANUELS: &str = include_str!("../sources/lieux.csv");
@@ -172,44 +172,38 @@ fn centre(g: &Geometry) -> Option<[f32; 2]> {
 
 /// Lieux des tiles citées d'un département, de tout type.
 fn departement(dossier: &Path) -> Res<Vec<LieuTile>> {
-    let citees = tiles_citees(dossier)?;
-    let mut par_paquet: BTreeMap<(i32, i32), Vec<(i32, i32)>> = BTreeMap::new();
-    for &(ix, iy) in &citees {
-        par_paquet.entry(tile::pack_of(ix, iy)).or_default().push((ix, iy));
-    }
     let mut out = Vec::new();
-    for ((bx, by), voulues) in par_paquet {
-        let f = dossier.join(format!("paquets/bloc_x{bx}_y{by}.p07"));
-        let Ok(fic) = File::open(&f) else { continue };
-        let taille = fic.metadata().ctx(f.display())?.len();
-        let mut b = vec![0; (pack_index_len((PACK_SIDE * PACK_SIDE) as usize) as u64).min(taille) as usize];
-        fic.read_exact_at(&mut b, 0).ctx(f.display())?;
-        let index = tile::decode_pack_index(&b).map_err(|_| format!("{} : index invalide", f.display()))?;
-        for e in index.iter().filter(|e| voulues.contains(&(e.ix, e.iy))) {
-            let mut t = vec![0; e.len as usize];
-            fic.read_exact_at(&mut t, e.offset).ctx(f.display())?;
-            let h = tile::decode_header(&t).map_err(|_| format!("{} : en-tête invalide", f.display()))?;
-            let Some(id) = h.tile() else { continue };
-            let tuile = tile::decode(&t, false).map_err(|_| format!("{} : tile invalide", f.display()))?;
-            let Some(s) = tuile.section(SectionId::Places).map_err(|_| "section lieux illisible")? else { continue };
-            let communes = match tuile.section(SectionId::Communes).map_err(|_| "section communes illisible")? {
-                Some(c) => Some(sections::communes(&c).map_err(|_| "section communes invalide")?),
-                None => None,
-            };
-            for p in sections::places(&s).map_err(|_| "section lieux invalide")? {
-                if let Some(c) = centre(&p.geometry) {
-                    out.push(LieuTile {
-                        kind: p.kind,
-                        id: p.id,
-                        nom: p.name.clone(),
-                        pos: Pos { tile: id, local: c }.normalized(),
-                        commune: communes.as_ref().and_then(|x| commune_en(x, c)),
-                    });
-                }
+    tuile::parcourir(dossier, &tiles_citees(dossier)?, |id, t| {
+        let Some(s) = t.section(SectionId::Places).map_err(|_| "section lieux illisible")? else { return Ok(()) };
+        let communes = match t.section(SectionId::Communes).map_err(|_| "section communes illisible")? {
+            Some(c) => Some(sections::communes(&c).map_err(|_| "section communes invalide")?),
+            None => None,
+        };
+        for p in sections::places(&s).map_err(|_| "section lieux invalide")? {
+            if let Some(c) = centre(&p.geometry) {
+                out.push(LieuTile {
+                    kind: p.kind,
+                    id: p.id,
+                    nom: p.name.clone(),
+                    pos: Pos { tile: id, local: c }.normalized(),
+                    commune: communes.as_ref().and_then(|x| commune_en(x, c)),
+                });
             }
         }
-    }
+        Ok(())
+    })?;
     Ok(out)
+}
+
+/// Mairies des communes qui n'en ont pas parmi les lieux `tiles` : leur plus grand bâtiment.
+fn mairies_manquantes(nationaux: &[PathBuf], dossiers: &[PathBuf], tiles: &[LieuTile]) -> Res<Vec<LieuTile>> {
+    let kind = codes::PLACE_KINDS.iter().position(|k| *k == "Mairie").map_or(codes::UNKNOWN, |k| k as u8);
+    let avec: BTreeSet<u32> = tiles.iter().filter(|t| t.kind == kind).filter_map(|t| t.commune).collect();
+    let trouvees = mairies::remplacantes(nationaux, dossiers, &avec)?;
+    Ok(trouvees
+        .into_iter()
+        .map(|m| LieuTile { kind, id: m.batiment, nom: m.nom, pos: m.pos, commune: Some(m.commune) })
+        .collect())
 }
 
 /// Lieux calculés.
@@ -222,12 +216,14 @@ pub struct Calcul {
     pub seuls: Vec<Lieu>,
 }
 
-/// Lieux des départements `dossiers` et de la liste écrite à la main.
-pub fn calculer(dossiers: &[PathBuf]) -> Res<Calcul> {
+/// Lieux des départements `dossiers` et de la liste écrite à la main ; `nationaux` : les références nationales, qui
+/// disent où chercher la mairie des communes que les données laissent sans.
+pub fn calculer(nationaux: &[PathBuf], dossiers: &[PathBuf]) -> Res<Calcul> {
     let mut tiles = Vec::new();
     for d in dossiers {
         tiles.extend(departement(d)?);
     }
+    tiles.extend(mairies_manquantes(nationaux, dossiers, &tiles)?);
     let (mut v, seuls) = recaler(manuels(MANUELS)?, &tiles);
     v.extend(
         tiles.iter().filter_map(|t| Some(Lieu { categorie: categorie_tile(t.kind)?, pos: t.pos, nom: t.nom.clone() })),
@@ -238,9 +234,9 @@ pub fn calculer(dossiers: &[PathBuf]) -> Res<Calcul> {
 
 /// Lieux des départements `dossiers` et de la liste écrite à la main, écrits
 /// dans `sortie` ; rend l'empreinte (16 caractères hexadécimaux).
-pub fn executer(dossiers: &[PathBuf], sortie: &Path) -> Res<String> {
+pub fn executer(nationaux: &[PathBuf], dossiers: &[PathBuf], sortie: &Path) -> Res<String> {
     let t0 = std::time::Instant::now();
-    let Calcul { lieux: x, tiles, seuls } = calculer(dossiers)?;
+    let Calcul { lieux: x, tiles, seuls } = calculer(nationaux, dossiers)?;
     let b = x.encode(|c| crate::zst(c, 19).unwrap_or_default());
     if Lieux::decode(&b).ok().as_ref() != Some(&x) {
         return Err("lieux : relu différent de l'écrit".into());
