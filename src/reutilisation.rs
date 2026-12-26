@@ -34,6 +34,7 @@ use std::path::{Path, PathBuf};
 
 use crate::cch::ligne;
 use crate::erreur::{Contexte, Res};
+use crate::fonds;
 use crate::manifeste::Source;
 use crate::objets::ARRONDISSEMENTS;
 use crate::orchestre::{self, publication_valide};
@@ -74,6 +75,10 @@ pub fn cle(dept: &str, zone: u8, sources: &[Source], relief: &Path, national: &P
     // Leurs mairies d'arrondissement ont rejoint les tiles : seuls ces départements sont à refaire.
     if ARRONDISSEMENTS.contains(&dept) {
         h.update(b"mairies d'arrondissement\n");
+    }
+    // La surface de la mer a quitté leur relief ([`crate::fonds`]) : les terres n'en ont pas changé.
+    if fonds::littoral(dept) {
+        h.update(b"fonds de la mer\n");
     }
     let mut ids: Vec<String> = sources
         .iter()

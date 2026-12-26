@@ -9,6 +9,7 @@
 //!   `FONDU` m vers le 5 m : pas de marche.
 
 use crate::erreur::{Contexte, Res, le};
+use crate::fonds::{self, Case};
 use crate::relief::{self, Dalle, Noeuds, SANS};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap};
@@ -294,8 +295,9 @@ impl Charge {
         SANS
     }
 
-    /// Nœuds de 1 m de la tile (km) et source ; `None` si aucune donnée.
-    pub fn tile(&self, ix: i64, iy: i64) -> (Option<Noeuds>, Stat) {
+    /// Nœuds de 1 m de la tile (km) et source ; `None` si aucune donnée. `cases`, sur le littoral : ce que sont ses
+    /// cases ([`fonds::oter`]) ; la surface de la mer n'est pas son fond, et l'on rend la mer que la BD TOPO oublie.
+    pub fn tile(&self, ix: i64, iy: i64, cases: Option<impl Fn() -> Vec<Case>>) -> (Option<Noeuds>, Stat, Vec<u32>) {
         let (x0, y0) = (ix * 1000 - MARGE as i64, iy * 1000 - MARGE as i64);
         let nf = NF as i64;
         let poser = |g: &mut [i32], d: &Dalle| {
@@ -347,11 +349,17 @@ impl Charge {
         let mut g = m1.clone();
         st.raccord = fondre(&mut g, &m1, &m5);
         let mut out = Noeuds::new(1);
+        for (j, ligne) in out.cm.as_chunks_mut::<1001>().0.iter_mut().enumerate() {
+            let k = (j + MARGE) * NF + MARGE;
+            ligne.copy_from_slice(&g[k..k + 1001]);
+        }
+        let basse = out.cm.iter().any(|&v| v != SANS && v <= 0);
+        // Le fondu des sources ne fausse que 48 m de la marge, au plus loin de la tile : il en reste assez.
+        let mer = cases.filter(|_| basse).map(|c| fonds::oter(&mut out, &g, MARGE, &c()));
         for j in 0..1001 {
             for i in 0..1001 {
                 let k = (j + MARGE) * NF + i + MARGE;
-                out.cm[j * 1001 + i] = g[k];
-                let s = if g[k] == SANS {
+                let s = if out.cm[j * 1001 + i] == SANS {
                     2
                 } else if m1[k] != SANS {
                     0
@@ -399,8 +407,9 @@ impl Charge {
                 }
             }
         }
-        let vide = st.part[2] == 1001 * 1001;
-        ((!vide).then_some(out), st)
+        let mer = mer.unwrap_or_default();
+        let vide = st.part[2] == 1001 * 1001 && mer.is_empty();
+        ((!vide).then_some(out), st, mer)
     }
 }
 
@@ -496,14 +505,18 @@ pub struct ReliefTile {
     pub base: Vec<u8>,
     pub fin: Option<Vec<u8>>,
     pub stat: Stat,
+    /// Cases de 2 m de mer que la BD TOPO range dans une commune, sans eau ([`fonds::oter`]).
+    pub mer: Vec<u32>,
 }
 
-/// Relief codé des tiles demandées, bloc de 5 km par bloc de 5 km.
+/// Relief codé des tiles demandées, bloc de 5 km par bloc de 5 km. `cases` : ce que sont les cases d'une tile du
+/// littoral, pour ôter la surface de la mer ([`fonds`]) ; `None` dans les terres.
 pub fn calculer(
     d: &Depot,
     tiles: &[crate::geo::TileId],
     q: i32,
     niveau: i32,
+    cases: Option<&(dyn Fn(crate::geo::TileId) -> Vec<Case> + Sync)>,
 ) -> Res<BTreeMap<crate::geo::TileId, ReliefTile>> {
     let mut blocs: BTreeMap<(i64, i64), Vec<crate::geo::TileId>> = BTreeMap::new();
     for t in tiles {
@@ -515,12 +528,12 @@ pub fn calculer(
         let v: Vec<_> = ts
             .par_iter()
             .map(|t| -> Res<Option<_>> {
-                let (g, stat) = c.tile(t.ix as i64, t.iy as i64);
+                let (g, stat, mer) = c.tile(t.ix as i64, t.iy as i64, cases.map(|f| move || f(*t)));
                 let Some(g) = g else { return Ok(None) };
                 let (base, fin) = relief::encoder_deux(&g, q);
                 // Là où la source est à 5 m, pas de complément.
                 let fin = if stat.part[0] > 0 { Some(crate::zst(&fin, niveau)?) } else { None };
-                Ok(Some((*t, ReliefTile { base: crate::zst(&base, niveau)?, fin, stat })))
+                Ok(Some((*t, ReliefTile { base: crate::zst(&base, niveau)?, fin, stat, mer })))
             })
             .collect::<Res<Vec<_>>>()?;
         out.extend(v.into_iter().flatten());
