@@ -35,6 +35,7 @@ use std::path::{Path, PathBuf};
 use crate::cch::ligne;
 use crate::erreur::{Contexte, Res};
 use crate::manifeste::Source;
+use crate::objets::ARRONDISSEMENTS;
 use crate::orchestre::{self, publication_valide};
 use crate::rails;
 
@@ -70,6 +71,10 @@ pub fn cle(dept: &str, zone: u8, sources: &[Source], relief: &Path, national: &P
         )
         .as_bytes(),
     );
+    // Leurs mairies d'arrondissement ont rejoint les tiles : seuls ces départements sont à refaire.
+    if ARRONDISSEMENTS.contains(&dept) {
+        h.update(b"mairies d'arrondissement\n");
+    }
     let mut ids: Vec<String> = sources
         .iter()
         .filter(|s| match s.ressource.as_str() {

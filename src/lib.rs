@@ -35,6 +35,7 @@ pub mod graphe;
 pub mod grib;
 pub mod index;
 pub mod lieux;
+pub mod mairies;
 pub mod marees;
 pub mod marquage;
 pub mod mesure;

@@ -310,13 +310,13 @@ fn executer(cli: &Cli) -> Res<()> {
     let empreinte_paquets = beta1_datachain::paquets::executer(&dossiers, &paquets)?;
     let terres = plan.terres.as_ref().ctx("terres de Natural Earth absentes du manifeste")?;
     let empreinte_monde = beta1_datachain::monde::executer(terres, &travail.join("monde.bin"))?;
-    let empreinte_lieux = beta1_datachain::lieux::executer(&dossiers, &travail.join("lieux.bin"))?;
     let mut nationaux: Vec<PathBuf> = fs::read_dir(travail.join("national"))
         .ctx("national")?
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.extension().is_some_and(|x| x == "bin"))
         .collect();
     nationaux.sort();
+    let empreinte_lieux = beta1_datachain::lieux::executer(&nationaux, &dossiers, &travail.join("lieux.bin"))?;
     let empreinte_communes = beta1_datachain::communes::executer(&nationaux, &dossiers, &travail.join("communes.bin"))?;
     let empreinte_fragments = beta1_datachain::fragments::executer(&dossiers, &travail.join("fragments.bin"))?;
     journal(&format!(

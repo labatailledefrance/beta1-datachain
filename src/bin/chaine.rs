@@ -13,7 +13,7 @@
 //! chaine carte --sortie carte DOSSIER…
 //! chaine paquets --sortie paquets.bin DOSSIER…
 //! chaine monde --source ne_10m_land.shp --sortie monde.bin
-//! chaine lieux --sortie lieux.bin DOSSIER…
+//! chaine lieux --sortie lieux.bin --national z0.bin… DOSSIER…
 //! chaine communes --sortie communes.bin --national z0.bin … DOSSIER…
 //! chaine fragments --sortie fragments.bin DOSSIER…
 //! chaine marees --fes FES2022B_OCEAN_TIDE_EXTRAPOLATED/ --index index.bin --sortie marees.bin
@@ -113,6 +113,9 @@ enum Commande {
     Lieux {
         #[arg(long)]
         sortie: PathBuf,
+        /// Références nationales `z<zone>.bin` (une par zone).
+        #[arg(long, required = true)]
+        national: Vec<PathBuf>,
         dossiers: Vec<PathBuf>,
     },
     /// Références nationales et départements produits → communes du jeu
@@ -305,8 +308,8 @@ fn executer(cli: Cli) -> Res<ExitCode> {
         Commande::Paquets { sortie, dossiers } => {
             println!("empreinte {}", paquets::executer(&dossiers, &sortie)?);
         }
-        Commande::Lieux { sortie, dossiers } => {
-            println!("empreinte {}", lieux::executer(&dossiers, &sortie)?);
+        Commande::Lieux { sortie, national, dossiers } => {
+            println!("empreinte {}", lieux::executer(&national, &dossiers, &sortie)?);
         }
         Commande::Communes { sortie, national, dossiers } => {
             println!("empreinte {}", communes::executer(&national, &dossiers, &sortie)?);

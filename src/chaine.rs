@@ -421,8 +421,8 @@ fn compter_troncons(d: &Donnees, m: &Monde, routes: &[Vec<Morceau>], st: &mut BT
     }
 }
 
-/// Mairie de chaque commune : la zone « Mairie » principale (sans détail ou
-/// « Hôtel de ville »), la plus grande si plusieurs ; son bâtiment est le plus
+/// Mairie de chaque commune : la zone « Mairie » principale (ou celle de
+/// l'arrondissement), la plus grande si plusieurs ; son bâtiment est le plus
 /// grand bâtiment dont le centroïde est dans la zone, sinon le plus proche à
 /// moins de 100 m. Renvoie commune → (id du lieu, indice du bâtiment).
 pub fn mairies(d: &Donnees, m: &Monde, r: &Repartition) -> BTreeMap<String, (u64, Option<usize>)> {
