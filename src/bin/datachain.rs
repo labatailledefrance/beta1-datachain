@@ -19,6 +19,7 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use beta1_datachain::cch;
+use beta1_datachain::derives;
 use beta1_datachain::erreur::{Contexte, Erreur, Res};
 use beta1_datachain::manifeste::{self, Source};
 use beta1_datachain::nettoyage;
@@ -473,9 +474,9 @@ fn binaire(nom: &str) -> Res<PathBuf> {
     if b.exists() { Ok(b) } else { Err(format!("{} introuvable", b.display()).into()) }
 }
 
-/// Lance `chaine` pour une édition, sauf si son résultat existe.
+/// Lance `chaine` pour une édition, sauf si son résultat existe, tiré des mêmes sources.
 fn lancer(chaine: &Path, a: &[String], e: &Edition, journaux: &Path, threads: usize) -> Res<()> {
-    if e.sortie.exists() {
+    if derives::a_jour(&e.sortie, &e.sources)? {
         return Ok(());
     }
     if let Some(d) = e.sortie.parent() {
@@ -483,6 +484,7 @@ fn lancer(chaine: &Path, a: &[String], e: &Edition, journaux: &Path, threads: us
     }
     let t = Instant::now();
     executer_commande(chaine, a, &journaux.join(format!("{}.log", e.nom)), threads)?;
+    derives::noter(&e.sortie, &e.sources)?;
     journal(&format!("{} : {:.0} s", e.nom, t.elapsed().as_secs_f64()));
     Ok(())
 }
@@ -536,10 +538,15 @@ fn parallele<T: Sync>(n: usize, v: &[T], f: impl Fn(&T) -> Res<()> + Sync) -> Re
 
 /// Extrait les CSV des carreaux de 1 km du zip de l'INSEE, une fois.
 fn extraire_insee1k(plan: &Plan, sources: &Path) -> Res<Option<PathBuf>> {
-    let Some(z) = &plan.insee1k_zip else { return Ok(None) };
+    let Some((z, tirees_de)) = &plan.insee1k else { return Ok(None) };
     let dossier = sources.join("derives/insee");
-    let besoin: Vec<&str> = plan.departements.keys().filter_map(|d| orchestre::carreaux_1km(d)).collect();
-    if besoin.iter().all(|f| dossier.join(f).exists()) {
+    let mut besoin: Vec<&str> = Vec::new();
+    for f in plan.departements.keys().filter_map(|d| orchestre::carreaux_1km(d)) {
+        if !derives::a_jour(&dossier.join(f), tirees_de)? {
+            besoin.push(f);
+        }
+    }
+    if besoin.is_empty() {
         return Ok(Some(dossier));
     }
     fs::create_dir_all(&dossier).ctx(dossier.display())?;
@@ -550,6 +557,7 @@ fn extraire_insee1k(plan: &Plan, sources: &Path) -> Res<Option<PathBuf>> {
         let mut o = fs::File::create(&partiel).ctx(partiel.display())?;
         std::io::copy(&mut e, &mut o).ctx(partiel.display())?;
         fs::rename(&partiel, dossier.join(f)).ctx(f)?;
+        derives::noter(&dossier.join(f), tirees_de)?;
     }
     Ok(Some(dossier))
 }
