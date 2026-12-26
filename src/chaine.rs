@@ -25,6 +25,7 @@
 //! structures triées.
 
 use crate::erreur::{Contexte, Res};
+use crate::fonds::{self, Case};
 use crate::geo::{Laea2L93, TileId};
 use crate::gpkg::{Geom, Ligne, Polygone, dans_poly, longueur};
 use crate::marquage::{self, Marquage};
@@ -498,6 +499,8 @@ pub struct P1 {
     pub part_bati: f64,
     pub cases_mer: usize,
     pub cases_hors: usize,
+    /// Elle a de la mer, dans une commune ou hors de toutes.
+    pub en_mer: bool,
     pub rues: Bitmap,
     pub habitants: u32,
     pub hab_points: u32,
@@ -576,6 +579,7 @@ pub fn passe1(
     hab_bat: &HashMap<usize, u32>,
     codes: &[u32],
     etranger: &[bool; 100],
+    mer_oubliee: &[u32],
 ) -> Res<P1> {
     let mut chrono = [0f64; 9];
     let (x0, y0) = (t.x0(), t.y0());
@@ -611,7 +615,10 @@ pub fn passe1(
 
     // Occupation du sol à 2 m.
     let t0 = Instant::now();
-    let (occ, sous_ponts) = occupation(&ct, &comm, etranger);
+    let (mut occ, sous_ponts) = occupation(&ct, &comm, etranger);
+    for &k in mer_oubliee {
+        occ[k as usize] |= OCC_MER;
+    }
     chrono[3] = ms(t0);
 
     // Composantes de la zone (passe 1).
@@ -640,6 +647,7 @@ pub fn passe1(
         part_bati,
         cases_mer,
         cases_hors,
+        en_mer: cases_mer + mer_oubliee.len() > 0,
         rues,
         habitants: fr.habitants,
         hab_points: fr.hab_points,
@@ -1368,7 +1376,7 @@ pub fn passe2(
     if x.cases_hors < 250_000 {
         flags |= 1;
     }
-    if x.cases_mer > 0 {
+    if x.en_mer {
         flags |= 2;
     }
     if x.cases_hors > x.cases_mer {
@@ -1428,6 +1436,46 @@ pub struct PaquetsEcrits {
     pub octets: u64,
 }
 
+/// Paquets de relief ouverts, et relief des tiles du département. Sur le littoral, la surface de la mer n'en est
+/// pas le fond ([`fonds`]).
+fn relief(p: &Params, d: &Donnees, m: &Monde) -> Res<(depot::Depot, BTreeMap<TileId, depot::ReliefTile>)> {
+    let dep = match &p.relief {
+        Some(r) => depot::Depot::ouvrir(r, p.zone)?,
+        None => depot::Depot::default(),
+    };
+    let propres: Vec<TileId> = m.tiles.iter().zip(&m.propre).filter(|x| *x.1).map(|x| *x.0).collect();
+    let littoral = fonds::littoral(&format!("D{:0>3}", p.dept));
+    // Des cases au-delà de la tile, de chaque côté : les objets qui ne touchent que celles-là comptent aussi.
+    let marge = 2.0 * fonds::AUTOUR as f64;
+    let autour = |n: usize, bbox: &dyn Fn(usize) -> [f64; 4]| ranger(m, if littoral { n } else { 0 }, marge, bbox);
+    let communes = autour(d.communes.len(), &|k| bbox_polys(&d.communes[k].polys));
+    let eaux = autour(d.eaux_surf.len(), &|k| bbox_polys(&d.eaux_surf[k].polys));
+    let cases = |t: TileId| {
+        let w = Fenetre { x0: t.x0() - marge, y0: t.y0() - marge, res: 2.0, nx: fonds::COTE, ny: fonds::COTE };
+        let mut cases = vec![Case::Mer; fonds::COTE * fonds::COTE];
+        let i = m.pos[&t];
+        for poly in communes[i].iter().flat_map(|&k| &d.communes[k as usize].polys) {
+            raster::polygone(w, poly, |a, b| cases[b * fonds::COTE + a] = Case::Terre);
+        }
+        for poly in eaux[i].iter().flat_map(|&k| &d.eaux_surf[k as usize].polys) {
+            raster::polygone(w, poly, |a, b| {
+                let c = &mut cases[b * fonds::COTE + a];
+                if *c == Case::Terre {
+                    *c = Case::Eau;
+                }
+            });
+        }
+        cases
+    };
+    let cases: Option<&(dyn Fn(TileId) -> Vec<Case> + Sync)> = if littoral { Some(&cases) } else { None };
+    let rel = depot::calculer(&dep, &propres, p.relief_q, p.niveau, cases)?;
+    let oubliees: usize = rel.values().map(|r| r.mer.len()).sum();
+    if oubliees > 0 {
+        eprintln!("  mer absente de la BD TOPO : {:.1} ha", oubliees as f64 * 4e-4);
+    }
+    Ok((dep, rel))
+}
+
 pub fn executer(p: &Params) -> Res<()> {
     let mut et = Etapes::new();
     std::fs::create_dir_all(&p.sortie)?;
@@ -1459,12 +1507,7 @@ pub fn executer(p: &Params) -> Res<()> {
     et.fin("repartition");
 
     // 5. Relief.
-    let dep = match &p.relief {
-        Some(r) => depot::Depot::ouvrir(r, p.zone)?,
-        None => depot::Depot::default(),
-    };
-    let propres: Vec<TileId> = m.tiles.iter().zip(&m.propre).filter(|x| *x.1).map(|x| *x.0).collect();
-    let rel = depot::calculer(&dep, &propres, p.relief_q, p.niveau)?;
+    let (dep, rel) = relief(p, &d, &m)?;
     et.fin("relief");
     eprintln!("  {} tiles avec relief ; sources {}", rel.len(), dep.sources());
 
@@ -1474,7 +1517,8 @@ pub fn executer(p: &Params) -> Res<()> {
         .par_iter()
         .enumerate()
         .map(|(i, &t)| {
-            let mut x = passe1(t, i, &d, &r, p, hab_bat, &codes, &m.etranger[i])?;
+            let mer_oubliee = rel.get(&t).map_or(&[][..], |r| &r.mer);
+            let mut x = passe1(t, i, &d, &r, p, hab_bat, &codes, &m.etranger[i], mer_oubliee)?;
             if !m.propre[i] {
                 x.sections = Vec::new(); // le halo ne sert qu'aux raccords
             }

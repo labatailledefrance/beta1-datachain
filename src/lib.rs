@@ -5,7 +5,8 @@
 //!   service de l'IGN ([`inventaire`]) et le téléchargement avec reprise et
 //!   contrôle d'intégrité ([`telechargement`]).
 //! - Chaîne (portée de P-26) : GeoPackage de la BD TOPO ([`gpkg`]), paquets de
-//!   relief du RGE ALTI ([`relief`], [`depot`]), référence nationale des
+//!   relief du RGE ALTI ([`relief`], [`depot`]), sans la surface de la mer
+//!   ([`fonds`]), référence nationale des
 //!   communes et des côtes ([`national`]), production d'un département
 //!   ([`chaine`]) et ses rapports ([`rapports`]), contrôle des raccords entre
 //!   départements ([`controle`]).
@@ -28,6 +29,7 @@ pub mod communes;
 pub mod controle;
 pub mod depot;
 pub mod emprise;
+pub mod fonds;
 pub mod fragments;
 pub mod geo;
 pub mod gpkg;

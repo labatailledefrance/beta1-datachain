@@ -215,7 +215,7 @@ fn tiles(b: &Bilan) -> Res<()> {
         let Some(s) = &b.sorties[i] else { continue };
         let x = &b.p1[i];
         let terre = x.cases_hors < 250_000;
-        let ty = type_tile(terre, x.cases_mer > 0, x.habitants, x.part_bati);
+        let ty = type_tile(terre, x.en_mer, x.habitants, x.part_bati);
         write!(
             ft,
             "{},{},{},{},{},{:.5},{},{},{},{:.2},{},{},{},{},{},{},{}",
@@ -223,7 +223,7 @@ fn tiles(b: &Bilan) -> Res<()> {
             t.iy,
             ty,
             terre as u8,
-            (x.cases_mer > 0) as u8,
+            x.en_mer as u8,
             x.part_bati,
             x.nb_bat,
             x.habitants,
