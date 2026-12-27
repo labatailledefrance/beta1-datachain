@@ -13,7 +13,7 @@ jobs:
     uses: labatailledefrance/.github/.github/workflows/rust.yml@6cd218f8eba26430d9fbc4c03cf6e9f71e1a6fc1 # v2.10.0
     permissions:
       contents: read
-  # Jeu d'essai de Brest : vraies sources du Finistère, 25 tiles, empreinte
+  # Jeu d'essai de Brest : vraies sources du Finistère, 186 tiles, empreinte
   # comparée à essais/brest.empreinte. Les entrées préparées (GeoPackage,
   # relief réduit, national, carreaux) sont gardées en cache, clé = lignes du
   # manifeste utilisées et script d'essai : l'IGN n'est sollicité qu'au
@@ -41,7 +41,7 @@ jobs:
       - name: Clé des entrées
         id: cle
         run: |
-          h=$( { grep -E '^(D029|FRANCE),' sources/manifeste.csv; sed -n '/^case/,/^  verifier)/p' essais/brest.sh; } | sha256sum | cut -c1-16)
+          h=$( { grep -E '^(D029|FRANCE),' sources/manifeste.csv; grep '^BOITE=' essais/brest.sh; sed -n '/^case/,/^  verifier)/p' essais/brest.sh; } | sha256sum | cut -c1-16)
           echo "cle=essai-brest-$h" >> "$GITHUB_OUTPUT"
       - name: Entrées en cache
         id: cache
@@ -96,7 +96,7 @@ jobs:
             exit 0
           fi
           gh release create "$nom" essai-brest.tar.zst --target "$GITHUB_SHA" --latest=false --title "Jeu d'essai de Brest ($nom)" \
-            --notes "Vingt-cinq tiles de Brest, leur graphe routier et leurs index, produits par la chaîne pour les essais du serveur et du client. Données de l'IGN (BD TOPO, RGE ALTI) et de l'Insee, Licence Ouverte 2.0. SHA-256 : $(sha256sum essai-brest.tar.zst | cut -c1-64)"
+            --notes "Vingt-cinq tiles de Brest, celles où la partie commence (Ouessant, la mer d'Iroise, Roscanvel), leur graphe routier et leurs index, produits par la chaîne pour les essais du serveur et du client. Données de l'IGN (BD TOPO, RGE ALTI) et de l'Insee, Licence Ouverte 2.0. SHA-256 : $(sha256sum essai-brest.tar.zst | cut -c1-64)"
   securite:
     uses: labatailledefrance/.github/.github/workflows/securite.yml@6cd218f8eba26430d9fbc4c03cf6e9f71e1a6fc1 # v2.10.0
     permissions:
