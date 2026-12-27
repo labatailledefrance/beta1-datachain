@@ -13,7 +13,7 @@ jobs:
     uses: labatailledefrance/.github/.github/workflows/rust.yml@6cd218f8eba26430d9fbc4c03cf6e9f71e1a6fc1 # v2.10.0
     permissions:
       contents: read
-  # Jeu d'essai de Brest : vraies sources du Finistère, 186 tiles, empreinte
+  # Jeu d'essai de Brest : vraies sources du Finistère, 192 tiles, empreinte
   # comparée à essais/brest.empreinte. Les entrées préparées (GeoPackage,
   # relief réduit, national, carreaux) sont gardées en cache, clé = lignes du
   # manifeste utilisées et script d'essai : l'IGN n'est sollicité qu'au

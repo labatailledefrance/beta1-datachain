@@ -32,7 +32,7 @@ BOITE=84,6807,163,6865
 # Tiles d'un rectangle : x0 x1 y0 y1.
 bloc() { for x in $(seq "$1" "$2"); do for y in $(seq "$3" "$4"); do printf 'x%s_y%s,' "$x" "$y"; done; done; }
 # Brest ; Ouessant ; le mouillage de la flotte, en mer d'Iroise ; la batterie de Roscanvel.
-TILES=$(bloc 144 148 6836 6840; bloc 99 106 6845 6850; bloc 114 126 6822 6829; bloc 143 145 6826 6828)
+TILES=$(bloc 144 148 6836 6840; bloc 99 107 6845 6850; bloc 114 126 6822 6829; bloc 143 145 6826 6828)
 TILES=${TILES%,}
 
 # Lance une commande et compare l'empreinte qu'elle affiche (ligne « empreinte … ») à celle

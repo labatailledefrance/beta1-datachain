@@ -7,8 +7,8 @@
 //!   reliés par un tronçon court (chaussées séparées qui se croisent) n'en font qu'un. Chaque
 //!   carrefour a une surface de chaussée sans marquage (enveloppe convexe de ses branches) ;
 //! - les **bouts** de chaque branche : longueur sans marquage longitudinal (la surface du
-//!   carrefour) et marques transversales (feux, STOP, cédez-le-passage, un passage piéton
-//!   par branche) ;
+//!   carrefour) et marques transversales : feux, STOP ou cédez-le-passage là où l'on arrive et
+//!   où des trajets se croisent (`Regle`), un passage piéton par branche ;
 //! - les **zones** de la ligne axiale des routes à double sens hors agglomération : continue
 //!   où la visibilité ne permet pas de dépasser, annonce avant et après (IISR, 7e partie,
 //!   art. 115 et 116).
@@ -243,26 +243,74 @@ struct Graphe<'a> {
     cles: &'a [(i64, i64)],
 }
 
-/// Ce qui règle un carrefour : l'importance de sa plus grande route, un giratoire, des feux.
+/// Natures de tronçon (code de la BD TOPO) que les règles distinguent.
+const AUTOROUTIER: u8 = 0;
+const BRETELLE: u8 = 3;
+const GIRATOIRE: u8 = 4;
+
+/// Le tronçon amène du monde à son bout `e` (0 : son début) : un sens unique n'arrive qu'à l'un des deux.
+fn arrive(r: &Route, e: usize) -> bool {
+    r.sens != [1, 2][e]
+}
+
+/// On quitte le carrefour par le bout `e` du tronçon.
+fn part(r: &Route, e: usize) -> bool {
+    r.sens != [2, 1][e]
+}
+
+/// Ce qui règle un carrefour.
 struct Regle {
+    /// Importance de sa plus grande route, bretelles à part : une bretelle porte celle de la voie
+    /// rapide qu'elle quitte, et cède pourtant à la rue où elle débouche.
     importance: u8,
+    /// Des bretelles y rejoignent une route.
+    bretelles: bool,
     giratoire: bool,
     feux: bool,
+    /// On y arrive par deux branches au moins : à la fourche d'une sortie, personne ne cède.
+    conflit: bool,
+    /// On n'en sort que par une branche : on s'y insère, sans s'arrêter.
+    insertion: bool,
 }
 
 impl Regle {
-    /// Marques au bout d'une branche : feux au croisement de grandes rues ; sinon la route la
-    /// moins importante cède le passage (STOP face à une route de premier rang, hors
-    /// agglomération) ; un passage piéton par branche en agglomération. L'anneau d'un
-    /// giratoire n'en porte aucune.
-    fn marques(&self, r: &Route) -> u8 {
-        if r.nature == 4 {
+    fn new(branches: &[(&Route, usize)], giratoire: bool, urbain: bool) -> Regle {
+        let compte = |f: &dyn Fn(&(&Route, usize)) -> bool| branches.iter().filter(|b| f(b)).count();
+        let bretelles = compte(&|(r, _)| r.nature == BRETELLE);
+        let des_routes = bretelles < branches.len();
+        let routes = branches.iter().filter(|(r, _)| !des_routes || r.nature != BRETELLE);
+        let conflit = compte(&|(r, e)| arrive(r, *e)) >= 2;
+        let insertion = compte(&|(r, e)| part(r, *e)) <= 1;
+        // Feux : de grandes rues qui se croisent, pas les voies d'un échangeur.
+        let echangeur = compte(&|(r, _)| matches!(r.nature, AUTOROUTIER | BRETELLE)) == branches.len();
+        let grandes = compte(&|(r, _)| r.importance <= 3) >= 3;
+        Regle {
+            importance: routes.map(|(r, _)| r.importance).min().unwrap_or(u8::MAX),
+            bretelles: bretelles > 0 && des_routes,
+            giratoire,
+            feux: urbain && grandes && conflit && !insertion && !giratoire && !echangeur,
+            conflit,
+            insertion,
+        }
+    }
+
+    /// Marques au bout `e` d'une branche. Là où l'on arrive : feux au croisement de grandes rues ;
+    /// sinon la route la moins importante cède le passage, comme une bretelle et comme qui entre dans
+    /// un giratoire (STOP face à une route de premier rang, hors agglomération, sauf à s'insérer). Un
+    /// passage piéton par branche en agglomération. L'anneau d'un giratoire n'en porte aucune.
+    fn marques(&self, r: &Route, e: usize) -> u8 {
+        if r.nature == GIRATOIRE {
             return 0;
         }
-        let mut m = if self.feux {
+        let cede = r.importance > self.importance || (self.bretelles && r.nature == BRETELLE);
+        let mut m = if !self.conflit || !arrive(r, e) {
+            0
+        } else if self.feux {
             MARK_SIGNALS
-        } else if self.giratoire || r.importance > self.importance {
-            if self.importance <= 2 && !r.urbain { MARK_STOP } else { MARK_GIVE_WAY }
+        } else if self.giratoire {
+            MARK_GIVE_WAY
+        } else if cede {
+            if self.importance <= 2 && !r.urbain && !self.insertion { MARK_STOP } else { MARK_GIVE_WAY }
         } else {
             0
         };
@@ -291,18 +339,16 @@ fn carrefour_de(
     }
     let route = |k: u32| &routes[k as usize];
     let demi = attaches.iter().map(|&(k, _)| largeur(route(k)) / 2.0).fold(0.0, f64::max);
-    let importance = branches.iter().map(|&(k, _)| route(k).importance).min().unwrap_or(u8::MAX);
-    let grandes = branches.iter().filter(|&&(k, _)| route(k).importance <= 3).count();
     let urbain = attaches.iter().any(|&(k, _)| route(k).urbain);
-    let giratoire = attaches.iter().any(|&(k, _)| route(k).nature == 4);
-    let feux = urbain && grandes >= 3 && !giratoire;
-    let regle = Regle { importance, giratoire, feux };
+    let giratoire = attaches.iter().any(|&(k, _)| route(k).nature == GIRATOIRE);
+    let vues: Vec<(&Route, usize)> = branches.iter().map(|&(k, e)| (route(k), e)).collect();
+    let regle = Regle::new(&vues, giratoire, urbain);
     let marge = demi + DEGAGEMENT;
     let mut points = Vec::new();
     for &(k, e) in &branches {
         let r = route(k);
         let total = longueurs[k as usize];
-        let m = if total >= COURT { regle.marques(r) } else { 0 };
+        let m = if total >= COURT { regle.marques(r, e) } else { 0 };
         bilan.feux += usize::from(m & MARK_SIGNALS != 0);
         bilan.stops += usize::from(m & MARK_STOP != 0);
         bilan.cedez += usize::from(m & MARK_GIVE_WAY != 0);
@@ -310,8 +356,9 @@ fn carrefour_de(
         let b = &mut sortie[k as usize].bouts[e];
         b.marge = b.marge.max(marge.min(total));
         b.marques |= m;
-        // Coupes de la chaussée au bout et à la marge : elles bornent la surface.
-        let bord = largeur(r) / 2.0 + ACCOTEMENT;
+        // Coupes de la chaussée au bout et à la marge : elles bornent la surface, qui recouvre les
+        // accotements qu'elle traverse.
+        let bord = largeur(r) / 2.0;
         for s in [0.0, marge.min(total)] {
             let (p, t) = point_a(&r.ligne, if e == 0 { s } else { total - s });
             points.extend([[p[0] - t[1] * bord, p[1] + t[0] * bord], [p[0] + t[1] * bord, p[1] - t[0] * bord]]);
@@ -321,7 +368,7 @@ fn carrefour_de(
     for &(k, _) in attaches.iter().filter(|&&(k, e)| e == 0 && interne(k)) {
         let r = route(k);
         sortie[k as usize].bouts = [Bout { marge: longueurs[k as usize], marques: 0 }; 2];
-        let bord = largeur(r) / 2.0 + ACCOTEMENT;
+        let bord = largeur(r) / 2.0;
         for w in r.ligne.windows(2) {
             let (dx, dy) = (w[1][0] - w[0][0], w[1][1] - w[0][1]);
             let d = dx.hypot(dy).max(1e-9);
@@ -338,7 +385,7 @@ fn carrefour_de(
     bilan.regroupes += usize::from(membres.len() > 1);
     let (x, y) = membres.iter().map(|&n| g.cles[n]).min().unwrap_or_default();
     let niveau = attaches.iter().map(|&(k, _)| route(k).pos_sol).max().unwrap_or(0);
-    let drapeaux = if giratoire { JUNCTION_ROUNDABOUT } else { 0 } | if feux { JUNCTION_SIGNALS } else { 0 };
+    let drapeaux = if giratoire { JUNCTION_ROUNDABOUT } else { 0 } | if regle.feux { JUNCTION_SIGNALS } else { 0 };
     Some(Carrefour { id: (x as u32 as u64) << 32 | y as u32 as u64, drapeaux, niveau, contour })
 }
 
@@ -546,7 +593,8 @@ mod tests {
         assert_eq!(m.routes[0].bouts[1].marques, MARK_CROSSING);
         assert!((m.routes[2].bouts[0].marge - 4.5).abs() < 1e-9);
         assert_eq!(m.routes[0].bouts[0], Bout::default(), "un bout sans carrefour");
-        // Le contour enveloppe les trois coupes.
+        // Le contour enveloppe les trois coupes, à la largeur des chaussées.
+        assert!(c.contour.iter().all(|p| p[1] >= -3.0 - 1e-9), "{:?}", c.contour);
         assert!(c.contour.len() >= 4);
         let xs: Vec<f64> = c.contour.iter().map(|p| p[0]).collect();
         assert!(xs.iter().copied().fold(f64::MAX, f64::min) <= 95.5 + 1e-9);
@@ -568,6 +616,42 @@ mod tests {
         // Hors agglomération, face à une route de premier rang : STOP.
         assert_eq!(m.routes[4].bouts[1].marques, MARK_STOP);
         assert_eq!(m.routes[6].bouts[0].marques, MARK_STOP);
+    }
+
+    #[test]
+    fn on_ne_cede_que_la_ou_l_on_arrive_et_ou_l_on_se_croise() {
+        // Tronçons qui se rejoignent en (100, 0), leur sens : 1 celui de la ligne, 2 l'inverse.
+        let vers = |de: [f64; 2], nature: u8, importance: u8, urbain: bool, sens: u8| Route {
+            sens,
+            ..route(vec![[de[0], de[1], 0.0], [100.0, 0.0, 0.0]], nature, importance, urbain)
+        };
+        let marques = |rs: &[Route]| -> (Vec<u8>, u8) {
+            let m = marquer(rs);
+            (m.routes.iter().map(|r| r.bouts[1].marques).collect(), m.carrefours[0].drapeaux)
+        };
+        let (ouest, est, sud, nord) = ([0.0, 0.0], [200.0, 0.0], [20.0, -60.0], [100.0, 90.0]);
+        // Une sortie de voie express, en ville : une fourche, où rien ne se croise.
+        let sortie = [vers(ouest, 0, 2, true, 1), vers(est, 0, 2, true, 2), vers(sud, 3, 2, true, 2)];
+        assert_eq!(marques(&sortie), (vec![0, 0, 0], 0));
+        // Une entrée : la bretelle cède, même hors agglomération et face à une route de premier rang.
+        for urbain in [true, false] {
+            let entree = [vers(ouest, 0, 2, urbain, 1), vers(est, 0, 2, urbain, 2), vers(sud, 3, 2, urbain, 1)];
+            assert_eq!(marques(&entree), (vec![0, 0, MARK_GIVE_WAY], 0));
+        }
+        // La bretelle débouche sur une départementale moins importante qu'elle : elle cède encore.
+        let debouche = [vers(ouest, 2, 4, false, 0), vers(est, 2, 4, false, 0), vers(sud, 3, 1, false, 1)];
+        assert_eq!(marques(&debouche), (vec![0, 0, MARK_GIVE_WAY], 0));
+        // Une rue à sens unique qui part d'une plus grande ne porte aucune ligne d'arrêt ; qui y arrive, si.
+        let rue = |sens| [vers(ouest, 2, 4, true, 0), vers(est, 2, 4, true, 0), vers(nord, 2, 5, true, sens)];
+        assert_eq!(marques(&rue(2)).0[2], MARK_CROSSING);
+        assert_eq!(marques(&rue(1)).0[2], MARK_CROSSING | MARK_GIVE_WAY);
+        // Un giratoire : on y cède toujours, sans STOP.
+        let giratoire = [vers(ouest, 4, 1, false, 1), vers(est, 4, 1, false, 2), vers(nord, 2, 1, false, 0)];
+        assert_eq!(marques(&giratoire), (vec![0, 0, MARK_GIVE_WAY], JUNCTION_ROUNDABOUT));
+        // De grandes rues qui se croisent : des feux, sauf au bout de celle qu'on ne fait que prendre.
+        let croisees = [vers(ouest, 2, 3, true, 0), vers(est, 2, 3, true, 0), vers(nord, 2, 3, true, 2)];
+        let feux = MARK_SIGNALS | MARK_CROSSING;
+        assert_eq!(marques(&croisees), (vec![feux, feux, MARK_CROSSING], JUNCTION_SIGNALS));
     }
 
     #[test]
