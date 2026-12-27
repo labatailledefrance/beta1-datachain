@@ -3,7 +3,8 @@
 # depuis les vraies sources du Finistère, et leur empreinte comparée à
 # essais/brest.empreinte ; puis leur graphe routier (ordre CCH compris),
 # comparé à essais/brest-graphe.empreinte, et leur index national, comparé à
-# essais/brest-index.empreinte, et leur carte de fond, comparée à
+# essais/brest-index.empreinte, leurs voies ferrées, comparées à
+# essais/brest-rails.empreinte, et leur carte de fond, comparée à
 # essais/brest-carte.empreinte ; puis la liste de leurs paquets, comparée à
 # essais/brest-paquets.empreinte, et le masque du monde (Natural Earth),
 # comparé à essais/monde.empreinte, et leurs lieux, communes et fragments,
@@ -12,7 +13,8 @@
 #
 #   essais/brest.sh preparer DOSSIER   sources → entrées (GeoPackage, relief réduit, national) ; ~5 Go téléchargés
 #   essais/brest.sh verifier DOSSIER   entrées → tiles, comparées à l'empreinte attendue
-#   essais/brest.sh archiver DOSSIER   tiles et dérivés → DOSSIER/essai-brest.tar.zst, la même archive pour la même sortie
+#   essais/brest.sh archiver DOSSIER   tiles et dérivés, en publication → DOSSIER/essai-brest.tar.zst, la même archive
+#                                      pour la même sortie
 #
 # Une modification voulue de la sortie de la chaîne met à jour
 # essais/brest.empreinte dans la même PR, comme un test de référence ; toutes les empreintes
@@ -74,6 +76,7 @@ case $ETAPE in
     comparer graphe brest-graphe "$BIN/chaine" graphe --sortie "$D/graphe.bin" "$D/sortie"
     comparer cch brest-cch "$BIN/chaine" cch --graphe "$D/graphe.bin" --sortie "$D/cch.bin"
     comparer index brest-index "$BIN/chaine" index --sortie "$D/index.bin" "$D/sortie"
+    comparer rails brest-rails "$BIN/chaine" rails --sortie "$D/rails.bin" "$D/sortie"
     comparer carte brest-carte "$BIN/chaine" carte --sortie "$D/carte" "$D/sortie"
     # La liste des paquets nomme les départements par leur dossier.
     mkdir -p "$D/depts" && ln -sfn ../sortie "$D/depts/D029"
@@ -90,10 +93,27 @@ case $ETAPE in
     fi
     ;;
   archiver)
-    # Sous essai-ci/, où les essais des autres dépôts le cherchent. Ni les entrées, ni le lien depts/.
+    # Une publication comme celles du serveur de données (src/bin/datachain.rs), sans marées : le serveur du jeu l'ouvre
+    # telle quelle. Sous essai-ci/, où les essais des autres dépôts la cherchent.
+    P=$D/publication
+    rm -rf "$P"
+    mkdir -p "$P/departements/D029"
+    cp -r "$D/sortie/paquets" "$P/departements/D029/"
+    cp -r "$D"/{graphe,cch,rails,index,paquets,monde,lieux,communes,fragments}.bin "$D/carte" "$P/"
+    lire() { tr -d '[:space:]' < "$ICI/$1.empreinte"; }
+    {
+      echo "publication $(cat "$ICI"/*.empreinte | sha256sum | cut -c1-16)"
+      echo "version $(sed -n 's/^version = "\(.*\)"/\1/p' "$RACINE/Cargo.toml" | head -n 1)"
+      echo "D029 $(lire brest | cut -c1-16)"
+      for x in graphe cch index rails carte paquets; do echo "$x $(lire "brest-$x")"; done
+      echo "rails-version $(sed -n 's/^pub const VERSION: u32 = \([0-9]*\);/\1/p' "$RACINE/src/rails.rs")"
+      echo "monde $(lire monde)"
+      for x in lieux communes fragments; do echo "$x $(lire "brest-$x")"; done
+    } > "$P/MANIFESTE"
+    : > "$P/COMPLET"
+    cat "$P/MANIFESTE"
     tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --transform='s,^,essai-ci/,' -C "$D" -cf - \
-      sortie graphe.bin cch.bin index.bin carte paquets.bin lieux.bin communes.bin fragments.bin \
-      | zstd -q -19 -T1 -f -o "$D/essai-brest.tar.zst"
+      publication | zstd -q -19 -T1 -f -o "$D/essai-brest.tar.zst"
     ls -l "$D/essai-brest.tar.zst"
     ;;
   *)
