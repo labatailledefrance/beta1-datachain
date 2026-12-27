@@ -298,6 +298,7 @@ mod tests {
         assert_eq!(compte("cnpe"), 18);
         assert_eq!(compte("barrages"), 10);
         assert_eq!(compte("raffineries"), 7);
+        assert!(v.iter().any(|l| l.nom == "FN Herstal Clérieux" && Some(l.categorie) == categorie("armement")));
         assert_eq!(categorie_tile(0), categorie("mairies"));
         assert_eq!(categorie_tile(1), None);
         assert!(manuels("x\nlune,0,0,0,a").is_err());
