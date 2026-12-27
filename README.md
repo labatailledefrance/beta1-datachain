@@ -105,7 +105,7 @@ essais/brest.sh verifier essai-ci      # 25 tiles autour de Brest, empreintes co
 docker build -t beta1-datachain .      # images de base sur dhi.io (docker login dhi.io)
 ```
 
-La CI lance le jeu d'essai de Brest à chaque PR : une modification voulue de la sortie met à jour les empreintes de `essais/` dans la même PR. Après fusion, elle publie l'image `ghcr.io/labatailledefrance/beta1-datachain`, signée (cosign) et attestée (SLSA), qui contient les trois binaires et lance `datachain`.
+La CI lance le jeu d'essai de Brest à chaque PR : une modification voulue de la sortie met à jour les empreintes de `essais/` dans la même PR. Après fusion, elle publie ce jeu en release (`essai-brest-<empreinte>`, une par sortie de la chaîne), pour que les autres dépôts s'essaient sur de vraies tiles, et l'image `ghcr.io/labatailledefrance/beta1-datachain`, signée (cosign) et attestée (SLSA), qui contient les trois binaires et lance `datachain`.
 
 ## Licence
 

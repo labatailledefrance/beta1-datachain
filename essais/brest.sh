@@ -12,6 +12,7 @@
 #
 #   essais/brest.sh preparer DOSSIER   sources → entrées (GeoPackage, relief réduit, national) ; ~5 Go téléchargés
 #   essais/brest.sh verifier DOSSIER   entrées → tiles, comparées à l'empreinte attendue
+#   essais/brest.sh archiver DOSSIER   tiles et dérivés → DOSSIER/essai-brest.tar.zst, la même archive pour la même sortie
 #
 # Une modification voulue de la sortie de la chaîne met à jour
 # essais/brest.empreinte dans la même PR, comme un test de référence ; toutes les empreintes
@@ -21,7 +22,7 @@ set -euo pipefail
 ICI=$(cd "$(dirname "$0")" && pwd)
 RACINE=$(dirname "$ICI")
 BIN=${BIN:-$RACINE/target/release}
-ETAPE=${1:?preparer ou verifier}
+ETAPE=${1:?preparer, verifier ou archiver}
 D=${2:?dossier de travail}
 # Boîte du relief gardé (km Lambert-93) : les tiles d'essai et une marge de 15 km.
 BOITE=129,6821,163,6855
@@ -88,8 +89,15 @@ case $ETAPE in
       exit 1
     fi
     ;;
+  archiver)
+    # Sous essai-ci/, où les essais des autres dépôts le cherchent. Ni les entrées, ni le lien depts/.
+    tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --transform='s,^,essai-ci/,' -C "$D" -cf - \
+      sortie graphe.bin cch.bin index.bin carte paquets.bin lieux.bin communes.bin fragments.bin \
+      | zstd -q -19 -T1 -f -o "$D/essai-brest.tar.zst"
+    ls -l "$D/essai-brest.tar.zst"
+    ;;
   *)
-    echo "étape inconnue : $ETAPE (preparer ou verifier)" >&2
+    echo "étape inconnue : $ETAPE (preparer, verifier ou archiver)" >&2
     exit 2
     ;;
 esac
