@@ -141,7 +141,7 @@ enum Commande {
         #[arg(long)]
         sortie: PathBuf,
     },
-    /// Prévisions ARPEGE de Météo-France (dernier run publié) → `<sortie>/meteo.bin` (A-11).
+    /// Prévisions AROME et ARPEGE de Météo-France (dernier run publié) → `<sortie>/meteo.bin` (A-11).
     Meteo {
         #[arg(long)]
         sortie: PathBuf,
