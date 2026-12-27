@@ -21,7 +21,7 @@ use crate::grib::{self, Champ, Parametre};
 use crate::telechargement::AGENT_HTTP;
 
 /// Longueur d'un segment (octets).
-const SEGMENT: u64 = 128 << 20;
+const SEGMENT: u64 = 32 << 20;
 /// Octets lus à la fois pour trouver le début d'un message.
 const FENETRE: u64 = 256 << 10;
 /// Octets au plus où le chercher : bien plus que le plus long message.

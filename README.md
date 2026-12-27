@@ -89,7 +89,7 @@ La publication complète, celle que lance le chart `game` : téléchargement des
 | `monde --source SHP --sortie FICHIER` | terres de Natural Earth → masque des terres du globe |
 | `marees --fes FICHIER… --index FICHIER --sortie FICHIER` | constantes de FES2022 (`.nc` ou `.nc.xz`, ou leurs dossiers) → marées des tiles côtières de l'index : amplitude et phase de 34 ondes, plus haute et plus basse mer sur 19 ans |
 | `annuaire --marees FICHIER --tile x146_y6838 [--zone 0] --de AAAA-MM-JJ [--jours N]` | pleines et basses mers d'une tile (heures UTC), à comparer à un annuaire des marées |
-| `meteo --sortie DOSSIER [--connexions 8] [--heures 48]` | dernier run d'ARPEGE (temps au sol, nuages par étage, plafond, vent en altitude) et du modèle de vagues MFWAM → `<sortie>/meteo.bin`, échéances horaires jusqu'à `--heures` (48 au plus), `--connexions` téléchargements simultanés (≈ 560 Mo par run, rien si le dernier est déjà là) ; lancée toutes les heures par le chart `game` |
+| `meteo --sortie DOSSIER [--connexions 8] [--heures 48]` | dernier run publié par ARPEGE et AROME (temps au sol, nuages par étage, plafond ; AROME sur la métropole ; vent en altitude d'ARPEGE) et du modèle de vagues MFWAM → `<sortie>/meteo.bin`, échéances horaires jusqu'à `--heures` (48 au plus), `--connexions` téléchargements simultanés (≈ 900 Mo par run, rien si le dernier est déjà là) ; lancée toutes les heures par le chart `game` |
 
 Chaque sous-commande donne ses options avec `--help` (`chaine departement --help`…) : `datachain` les appelle lui-même, on ne les lance à la main que pour refaire ou déboguer une étape.
 
