@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Jeu d'essai de Brest : 25 tiles (5 × 5 km) autour du centre-ville, produites
-# depuis les vraies sources du Finistère, et leur empreinte comparée à
+# Jeu d'essai de Brest : 25 tiles (5 × 5 km) autour du centre-ville, et celles où
+# la partie commence (Ouessant, la flotte au mouillage, une batterie à
+# Roscanvel), produites depuis les vraies sources du Finistère, et leur empreinte comparée à
 # essais/brest.empreinte ; puis leur graphe routier (ordre CCH compris),
 # comparé à essais/brest-graphe.empreinte, et leur index national, comparé à
 # essais/brest-index.empreinte, leurs voies ferrées, comparées à
@@ -27,8 +28,11 @@ BIN=${BIN:-$RACINE/target/release}
 ETAPE=${1:?preparer, verifier ou archiver}
 D=${2:?dossier de travail}
 # Boîte du relief gardé (km Lambert-93) : les tiles d'essai et une marge de 15 km.
-BOITE=129,6821,163,6855
-TILES=$(for x in 144 145 146 147 148; do for y in 6836 6837 6838 6839 6840; do printf 'x%s_y%s,' "$x" "$y"; done; done)
+BOITE=84,6807,163,6865
+# Tiles d'un rectangle : x0 x1 y0 y1.
+bloc() { for x in $(seq "$1" "$2"); do for y in $(seq "$3" "$4"); do printf 'x%s_y%s,' "$x" "$y"; done; done; }
+# Brest ; Ouessant ; le mouillage de la flotte, en mer d'Iroise ; la batterie de Roscanvel.
+TILES=$(bloc 144 148 6836 6840; bloc 99 106 6845 6850; bloc 114 126 6822 6829; bloc 143 145 6826 6828)
 TILES=${TILES%,}
 
 # Lance une commande et compare l'empreinte qu'elle affiche (ligne « empreinte … ») à celle

@@ -101,7 +101,7 @@ Prérequis : Rust par [rustup](https://rustup.rs) (la version fixée par `rust-t
 cargo build --release                  # target/release/{sources,chaine,datachain}
 cargo test
 essais/brest.sh preparer essai-ci      # télécharge les sources du Finistère, prépare les entrées
-essais/brest.sh verifier essai-ci      # 25 tiles autour de Brest, empreintes comparées à essais/
+essais/brest.sh verifier essai-ci      # Brest, Ouessant et la flotte, empreintes comparées à essais/
 docker build -t beta1-datachain .      # images de base sur dhi.io (docker login dhi.io)
 ```
 
