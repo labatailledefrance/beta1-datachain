@@ -10,7 +10,7 @@ permissions: {}
 
 jobs:
   rust:
-    uses: labatailledefrance/.github/.github/workflows/rust.yml@6cd218f8eba26430d9fbc4c03cf6e9f71e1a6fc1 # v2.10.0
+    uses: labatailledefrance/.github/.github/workflows/rust.yml@5282e7383c93b36434e2c0ae8988d6cafcab2fcf # v2.13.0
     permissions:
       contents: read
   # Jeu d'essai de Brest : vraies sources du Finistère, 192 tiles, empreinte
@@ -98,25 +98,25 @@ jobs:
           gh release create "$nom" essai-brest.tar.zst --target "$GITHUB_SHA" --latest=false --title "Jeu d'essai de Brest ($nom)" \
             --notes "Vingt-cinq tiles de Brest, celles où la partie commence (Ouessant, la mer d'Iroise, Roscanvel), leur graphe routier et leurs index, produits par la chaîne pour les essais du serveur et du client. Données de l'IGN (BD TOPO, RGE ALTI) et de l'Insee, Licence Ouverte 2.0. SHA-256 : $(sha256sum essai-brest.tar.zst | cut -c1-64)"
   securite:
-    uses: labatailledefrance/.github/.github/workflows/securite.yml@6cd218f8eba26430d9fbc4c03cf6e9f71e1a6fc1 # v2.10.0
+    uses: labatailledefrance/.github/.github/workflows/securite.yml@5282e7383c93b36434e2c0ae8988d6cafcab2fcf # v2.13.0
     permissions:
       contents: read
   codeql:
     if: github.event.repository.visibility == 'public'
-    uses: labatailledefrance/.github/.github/workflows/codeql.yml@6cd218f8eba26430d9fbc4c03cf6e9f71e1a6fc1 # v2.10.0
+    uses: labatailledefrance/.github/.github/workflows/codeql.yml@5282e7383c93b36434e2c0ae8988d6cafcab2fcf # v2.13.0
     permissions:
       contents: read
       actions: read
       security-events: write
   dco:
     if: github.event_name == 'pull_request'
-    uses: labatailledefrance/.github/.github/workflows/dco.yml@6cd218f8eba26430d9fbc4c03cf6e9f71e1a6fc1 # v2.10.0
+    uses: labatailledefrance/.github/.github/workflows/dco.yml@5282e7383c93b36434e2c0ae8988d6cafcab2fcf # v2.13.0
     permissions:
       contents: read
   # Règles d'architecture (analyse.toml du dépôt, hors de la dette analyse-dette.toml) :
   # échoue sur toute nouvelle infraction.
   analyse:
-    uses: labatailledefrance/.github/.github/workflows/analyse.yml@6cd218f8eba26430d9fbc4c03cf6e9f71e1a6fc1 # v2.10.0
+    uses: labatailledefrance/.github/.github/workflows/analyse.yml@5282e7383c93b36434e2c0ae8988d6cafcab2fcf # v2.13.0
     permissions:
       contents: read
   # Image : seulement après fusion ou sur un tag (les PR de forks n'ont pas les
@@ -124,7 +124,7 @@ jobs:
   image:
     if: github.event_name == 'push'
     needs: [rust, securite, essai-brest]
-    uses: labatailledefrance/.github/.github/workflows/image.yml@6cd218f8eba26430d9fbc4c03cf6e9f71e1a6fc1 # v2.10.0
+    uses: labatailledefrance/.github/.github/workflows/image.yml@5282e7383c93b36434e2c0ae8988d6cafcab2fcf # v2.13.0
     with:
       name: beta1-datachain
     secrets:
@@ -140,7 +140,7 @@ jobs:
   discord:
     if: ${{ !cancelled() }}
     needs: [rust, essai-brest, essai-publie, securite, codeql, dco, analyse, image]
-    uses: labatailledefrance/.github/.github/workflows/discord.yml@6cd218f8eba26430d9fbc4c03cf6e9f71e1a6fc1 # v2.10.0
+    uses: labatailledefrance/.github/.github/workflows/discord.yml@5282e7383c93b36434e2c0ae8988d6cafcab2fcf # v2.13.0
     with:
       resultats: ${{ toJSON(needs) }}
     secrets:
